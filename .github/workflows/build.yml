@@ -162,34 +162,54 @@ jobs:
           go build -ldflags "-s -w -X main.appVersion=${{ steps.set-version.outputs.VERSION }}" -o ../app/src/main/jniLibs/arm64-v8a/libcfdata.so .
 
       - name: Prepare Release Keystore
+        id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "ANDROID_KEYSTORE_BASE64 secret is required for release APK signing."
-            exit 1
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Release keystore secrets not configured; falling back to auto debug-signed APK (no secrets required)."
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/cfdata-release.keystore"
+          echo "has_keystore=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build release APK
+      - name: Build APK
+        id: build-apk
         env:
+          HAS_KEYSTORE: ${{ steps.keystore.outputs.has_keystore }}
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/cfdata-release.keystore
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_VERSION_NAME: ${{ steps.set-version.outputs.VERSION }}
-        run: gradle assembleRelease --no-daemon
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            gradle assembleRelease --no-daemon
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+          else
+            unset ANDROID_KEYSTORE_FILE ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+            gradle assembleDebug --no-daemon
+            echo "apk_path=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify APK Contains Backend
+        env:
+          APK_PATH: ${{ steps.build-apk.outputs.apk_path }}
         run: |
-          unzip -l app/build/outputs/apk/release/app-release.apk | tee apk-contents.txt
+          unzip -l "$APK_PATH" | tee apk-contents.txt
           grep -q "lib/arm64-v8a/libcfdata.so" apk-contents.txt
-          unzip -l app/build/outputs/apk/release/app-release.apk "lib/arm64-v8a/libcfdata.so"
+          unzip -l "$APK_PATH" "lib/arm64-v8a/libcfdata.so"
 
       - name: Prepare APK Asset
+        env:
+          APK_PATH: ${{ steps.build-apk.outputs.apk_path }}
         run: |
           mkdir -p release_assets
-          cp app/build/outputs/apk/release/app-release.apk release_assets/cfdata-android-arm64.apk
+          cp "$APK_PATH" release_assets/cfdata-android-arm64.apk
           cd release_assets
           sha256sum cfdata-android-arm64.apk | awk '{print $1}' > cfdata-android-arm64.apk.sha256
 
