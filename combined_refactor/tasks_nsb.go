@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -234,6 +235,236 @@ func scanNSBEntryHTTP(ctx context.Context, item string, fallbackPort int, enable
 		rbi:         trace["rbi"],
 		kex:         trace["kex"],
 		timestamp:   trace["ts"],
+	}, nil
+}
+
+const domainTraceMeasureCount = 3
+
+func buildDomainTraceURL(scheme, domain string, port int, nonce int64) string {
+	authority := domain
+	if (scheme == "https" && port != 443) || (scheme == "http" && port != 80) {
+		authority = net.JoinHostPort(domain, strconv.Itoa(port))
+	}
+	return fmt.Sprintf("%s://%s/cdn-cgi/trace?_t=%d", scheme, authority, nonce)
+}
+
+func scanNSBEntryDomain(ctx context.Context, domain string, port int, enableTLS bool, delay int, targetDC string, inputIndex int) (*iptestResult, *nsbFailureRecord) {
+	if port <= 0 || port > 65535 {
+		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: strconv.Itoa(port), phase: "scan", reason: "端口无效", detail: "端口必须为 1-65535"}
+	}
+	scheme := "http"
+	if enableTLS {
+		scheme = "https"
+	}
+	warmupTimeout := 3 * time.Second
+	if delay > 0 {
+		warmupTimeout = time.Duration(delay) * time.Millisecond * 3
+		if warmupTimeout < 1500*time.Millisecond {
+			warmupTimeout = 1500 * time.Millisecond
+		}
+		if warmupTimeout > maxDuration {
+			warmupTimeout = maxDuration
+		}
+	}
+	transport := &http.Transport{
+		DialContext: func(c context.Context, network, addr string) (net.Conn, error) {
+			return dialContextWithTimeout(c, network, addr, warmupTimeout)
+		},
+		TLSHandshakeTimeout: warmupTimeout,
+		TLSClientConfig:     tlsConfigWithRootCAs(domain),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConnsPerHost: 1,
+		DisableKeepAlives:   false,
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{
+		Transport: wrapDebugTransport("nsb-domain", transport),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return scanNSBEntryDomainWithClient(ctx, domain, port, scheme, func(nonce int64) string {
+		return buildDomainTraceURL(scheme, domain, port, nonce)
+	}, client, delay, targetDC, inputIndex)
+}
+
+func scanNSBEntryDomainWithClient(
+	ctx context.Context,
+	domain string,
+	port int,
+	scheme string,
+	makeURL func(nonce int64) string,
+	client *http.Client,
+	delay int,
+	targetDC string,
+	inputIndex int,
+) (*iptestResult, *nsbFailureRecord) {
+	portStr := strconv.Itoa(port)
+	warmupTimeout := 3 * time.Second
+	measureTimeout := 3 * time.Second
+	if delay > 0 {
+		warmupTimeout = time.Duration(delay) * time.Millisecond * 3
+		if warmupTimeout < 1500*time.Millisecond {
+			warmupTimeout = 1500 * time.Millisecond
+		}
+		if warmupTimeout > maxDuration {
+			warmupTimeout = maxDuration
+		}
+		measureTimeout = time.Duration(delay) * time.Millisecond
+		if measureTimeout < 500*time.Millisecond {
+			measureTimeout = 500 * time.Millisecond
+		}
+	}
+
+	var trace map[string]string
+	var lastErr error
+	var lastReason string
+	var lastDetail string
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: "任务已终止", detail: ctx.Err().Error()}
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, warmupTimeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, makeURL(time.Now().UnixNano()), nil)
+		if err != nil {
+			cancel()
+			return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: "构建请求失败", detail: err.Error()}
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		req.Header.Set("Cache-Control", "no-cache")
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			lastReason = "域名请求失败"
+			lastDetail = err.Error()
+			continue
+		}
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			cancel()
+			lastReason = "HTTP状态异常"
+			lastDetail = formatHTTPFailureDetail(resp.Status, body)
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		cancel()
+		if err != nil {
+			lastErr = err
+			lastReason = "读取响应失败"
+			lastDetail = err.Error()
+			continue
+		}
+		parsed := parseTraceResponse(string(body))
+		if parsed["colo"] == "" {
+			lastReason = "Trace校验失败"
+			lastDetail = "trace 中未返回 colo 字段"
+			continue
+		}
+		if parsed["h"] != "" && !strings.EqualFold(parsed["h"], domain) {
+			lastReason = "Trace域名不匹配"
+			lastDetail = fmt.Sprintf("h=%s, target=%s", parsed["h"], domain)
+			continue
+		}
+		trace = parsed
+		break
+	}
+	if trace == nil {
+		if lastReason == "" && lastErr != nil {
+			lastReason = "域名请求失败"
+			lastDetail = lastErr.Error()
+		}
+		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: lastReason, detail: lastDetail}
+	}
+
+	dataCenter := trace["colo"]
+	if strings.TrimSpace(targetDC) != "" && !strings.EqualFold(dataCenter, strings.TrimSpace(targetDC)) {
+		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: "数据中心不匹配", detail: fmt.Sprintf("colo=%s, target=%s", dataCenter, targetDC)}
+	}
+
+	var minDuration time.Duration
+	successCount := 0
+	failCount := 0
+	for i := 0; i < domainTraceMeasureCount; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, measureTimeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, makeURL(time.Now().UnixNano()), nil)
+		if err != nil {
+			cancel()
+			failCount++
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		req.Header.Set("Cache-Control", "no-cache")
+		started := time.Now()
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			failCount++
+			continue
+		}
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			cancel()
+			failCount++
+			continue
+		}
+		_, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		cancel()
+		if readErr != nil {
+			failCount++
+			continue
+		}
+		elapsed := time.Since(started)
+		if successCount == 0 || elapsed < minDuration {
+			minDuration = elapsed
+		}
+		successCount++
+	}
+	if successCount == 0 {
+		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: "域名延迟测速失败", detail: "连续 3 次 GET /cdn-cgi/trace 均失败"}
+	}
+	if delay > 0 && minDuration.Milliseconds() > int64(delay) {
+		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: "超过延迟阈值", detail: fmt.Sprintf("min_rtt=%dms, delay=%dms", minDuration.Milliseconds(), delay)}
+	}
+
+	visitScheme := trace["visit_scheme"]
+	if visitScheme == "" {
+		visitScheme = scheme
+	}
+	loc := locationMap[dataCenter]
+	asnNumber, asnOrg := lookupASN(trace["ip"])
+	return &iptestResult{
+		ipAddr:        domain,
+		originalInput: domain,
+		port:          port,
+		dataCenter:    dataCenter,
+		locCode:       trace["loc"],
+		region:        loc.Region,
+		city:          loc.City,
+		latency:       fmt.Sprintf("%dms", minDuration.Milliseconds()),
+		lossRate:      float64(failCount) / float64(successCount+failCount),
+		tcpDuration:   minDuration,
+		outboundIP:    trace["ip"],
+		ipType:        getIPType(trace["ip"]),
+		asnNumber:     asnNumber,
+		asnOrg:        asnOrg,
+		visitScheme:   visitScheme,
+		tlsVersion:    trace["tls"],
+		sni:           trace["sni"],
+		httpVersion:   trace["http"],
+		warp:          trace["warp"],
+		gateway:       trace["gateway"],
+		rbi:           trace["rbi"],
+		kex:           trace["kex"],
+		timestamp:     trace["ts"],
 	}, nil
 }
 
@@ -681,56 +912,38 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 	if cidrCount > 0 {
 		session.sendWSMessage("log", fmt.Sprintf("检测到 %d 条 CIDR 网段，已随机采样 %d 个待扫描地址", cidrCount, cidrSampled))
 	}
-	if len(targets) > 50 {
-		session.sendWSMessage("log", fmt.Sprintf("正在解析 %d 条目标记录...", len(targets)))
-	}
-
-	perTarget := make([][]string, len(targets))
-	resolveCanceled := runBoundedWorkers(ctx, len(targets), 24, 50, nil, func(idx int) {
-		target := targets[idx]
-		if target.port <= 0 {
-			if debugMode {
-				recordAllDebugError("nsb_parse", fmt.Sprintf("端口无效: %s %d", target.host, target.port))
-			}
-			return
-		}
-		resolveCtx, resolveCancel := context.WithTimeout(ctx, 5*time.Second)
-		defer resolveCancel()
-		resolvedIPs, err := resolveHostToIPs(resolveCtx, target.host, 50)
-		if err != nil {
-			if debugMode {
-				recordAllDebugError("nsb_resolve", fmt.Sprintf("%s: %v", target.host, err))
-			}
-			return
-		}
-		perTarget[idx] = resolvedIPs
-	})
-	if resolveCanceled || ctx.Err() != nil {
-		session.sendWSMessage("log", "非标优选解析已终止")
-		return
-	}
-
 	expandedEntries := make([]struct {
 		ip            string
 		port          int
 		originalInput string
+		isDomain      bool
 	}, 0, len(targets))
 	seenExpanded := make(map[string]bool, len(targets))
 	duplicateExpanded := 0
-	for idx, target := range targets {
-		for _, ip := range perTarget[idx] {
-			key := fmt.Sprintf("%s %d", ip, target.port)
-			if seenExpanded[key] {
-				duplicateExpanded++
-				continue
+	domainCount := 0
+	for _, target := range targets {
+		if target.port <= 0 {
+			if debugMode {
+				recordAllDebugError("nsb_parse", fmt.Sprintf("端口无效: %s %d", target.host, target.port))
 			}
-			seenExpanded[key] = true
-			expandedEntries = append(expandedEntries, struct {
-				ip            string
-				port          int
-				originalInput string
-			}{ip, target.port, target.originalInput})
+			continue
 		}
+		key := fmt.Sprintf("%s %d", target.host, target.port)
+		if seenExpanded[key] {
+			duplicateExpanded++
+			continue
+		}
+		seenExpanded[key] = true
+		isDomain := isDomainNSBOriginalInput(target.host)
+		if isDomain {
+			domainCount++
+		}
+		expandedEntries = append(expandedEntries, struct {
+			ip            string
+			port          int
+			originalInput string
+			isDomain      bool
+		}{target.host, target.port, target.originalInput, isDomain})
 	}
 
 	if len(expandedEntries) == 0 {
@@ -743,12 +956,15 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		})
 	}
 
-	if duplicateExpanded > 0 {
-		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，解析去重为 %d 个地址（已去重 %d 个重复地址）", len(targets), len(expandedEntries), duplicateExpanded))
-	} else {
-		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，解析为 %d 个地址", len(targets), len(expandedEntries)))
+	if domainCount > 0 {
+		session.sendWSMessage("log", fmt.Sprintf("检测到 %d 条优选域名，跳过预解析，直接并发探测 /cdn-cgi/trace（实时按延迟排序）", domainCount))
 	}
-	session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 个地址，目标上限=%d", len(expandedEntries), resultLimit))
+	if duplicateExpanded > 0 {
+		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，去重后共 %d 个目标（已去重 %d 个重复项）", len(targets), len(expandedEntries), duplicateExpanded))
+	} else {
+		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，共 %d 个待测目标", len(targets), len(expandedEntries)))
+	}
+	session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 个目标，结果上限=%d", len(expandedEntries), resultLimit))
 
 	nsbResults := make([]iptestResult, 0, len(expandedEntries))
 	resMutex := &sync.Mutex{}
@@ -763,14 +979,27 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		}()
 	}
 
-	total := len(expandedEntries)
-	if resultLimit > 0 && resultLimit < total {
+	totalEntries := len(expandedEntries)
+	total := totalEntries
+	limitCapped := resultLimit > 0 && resultLimit < totalEntries
+	if limitCapped {
 		total = resultLimit
 	}
-	reportNSBProgress(session, "scan", 0, total, "扫描中")
-	wasCanceled := runNSBScanWorkers(ctx, len(expandedEntries), maxThreads, resultLimit, func(current int) {
-		reportNSBProgress(session, "scan", min(current, total), total, "扫描中")
+	var testedCount atomic.Int64
+	if limitCapped {
+		reportNSBProgress(session, "scan", 0, total, "扫描中 · 已测 0")
+	} else {
+		reportNSBProgress(session, "scan", 0, total, "扫描中 · 可用 0")
+	}
+	wasCanceled := runNSBScanWorkers(ctx, totalEntries, maxThreads, resultLimit, func(current int) {
+		tested := int(testedCount.Load())
+		if limitCapped {
+			reportNSBProgress(session, "scan", min(current, total), total, fmt.Sprintf("扫描中 · 已测 %d", tested))
+		} else {
+			reportNSBProgress(session, "scan", min(tested, total), total, fmt.Sprintf("扫描中 · 可用 %d", current))
+		}
 	}, func(idx int) int {
+		defer testedCount.Add(1)
 		itemCtx, itemCancel := context.WithTimeout(ctx, 10*time.Second)
 		defer itemCancel()
 
@@ -781,13 +1010,17 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		}
 
 		entry := expandedEntries[idx]
-		item := fmt.Sprintf("%s %d", entry.ip, entry.port)
 		var res *iptestResult
 		var failure *nsbFailureRecord
-		if scanMode == scanModeHTTPing {
-			res, failure = scanNSBEntryHTTP(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx)
+		if entry.isDomain {
+			res, failure = scanNSBEntryDomain(itemCtx, entry.ip, entry.port, enableTLS, delay, targetDC, idx)
 		} else {
-			res, failure = scanNSBEntry(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx)
+			item := fmt.Sprintf("%s %d", entry.ip, entry.port)
+			if scanMode == scanModeHTTPing {
+				res, failure = scanNSBEntryHTTP(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx)
+			} else {
+				res, failure = scanNSBEntry(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx)
+			}
 		}
 		if res != nil {
 			res.originalInput = entry.originalInput

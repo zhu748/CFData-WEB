@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNSBSourcePresetsUniqueAndSyncedWithHTML(t *testing.T) {
@@ -270,5 +274,64 @@ func TestNSBDomainPrimaryTargetAndCLIExport(t *testing.T) {
 	wantTXT := "skk.moe:443#HKG-CN\n104.16.0.12:443#SJC-US\n"
 	if txt != wantTXT {
 		t.Fatalf("unexpected CLI TXT output:\ngot:\n%s\nwant:\n%s", txt, wantTXT)
+	}
+}
+
+func TestBuildDomainTraceURLAndDirectProbe(t *testing.T) {
+	if got := buildDomainTraceURL("https", "skk.moe", 443, 123); got != "https://skk.moe/cdn-cgi/trace?_t=123" {
+		t.Fatalf("unexpected default https trace URL: %s", got)
+	}
+	if got := buildDomainTraceURL("https", "skk.moe", 8443, 456); got != "https://skk.moe:8443/cdn-cgi/trace?_t=456" {
+		t.Fatalf("unexpected custom https trace URL: %s", got)
+	}
+	if got := buildDomainTraceURL("http", "skk.moe", 80, 789); got != "http://skk.moe/cdn-cgi/trace?_t=789" {
+		t.Fatalf("unexpected default http trace URL: %s", got)
+	}
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 3 {
+			time.Sleep(35 * time.Millisecond)
+		}
+		if n == 4 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("h=skk.moe\nip=1.2.3.4\ncolo=HKG\nloc=CN\nvisit_scheme=https\ntls=TLSv1.3\nhttp=http/2\nsni=plaintext\n"))
+	}))
+	defer srv.Close()
+
+	res, failure := scanNSBEntryDomainWithClient(context.Background(), "skk.moe", 443, "https", func(_ int64) string {
+		return srv.URL
+	}, srv.Client(), 500, "HKG", 0)
+	if failure != nil || res == nil {
+		t.Fatalf("expected direct domain probe success, res=%+v failure=%+v", res, failure)
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("expected 1 warmup + 3 measure requests = 4 hits, got %d", hits.Load())
+	}
+	if res.ipAddr != "skk.moe" || res.originalInput != "skk.moe" || res.dataCenter != "HKG" || res.locCode != "CN" {
+		t.Fatalf("unexpected probe result: %+v", res)
+	}
+	if res.outboundIP != "1.2.3.4" || res.ipType != "IPv4" {
+		t.Fatalf("unexpected outbound IP metadata: %+v", res)
+	}
+	// 1 of 3 measure requests returned 500 -> lossRate should be 1/3
+	if res.lossRate < 0.30 || res.lossRate > 0.37 {
+		t.Fatalf("expected ~0.333 lossRate, got %v", res.lossRate)
+	}
+	// Min RTT should come from the fast sample, not the 35ms delayed sample
+	if res.tcpDuration >= 30*time.Millisecond {
+		t.Fatalf("expected min RTT < 30ms, got %v", res.tcpDuration)
+	}
+
+	// Host mismatch should fail
+	_, mismatchFail := scanNSBEntryDomainWithClient(context.Background(), "other.example.com", 443, "https", func(_ int64) string {
+		return srv.URL
+	}, srv.Client(), 500, "", 1)
+	if mismatchFail == nil || mismatchFail.reason != "Trace域名不匹配" {
+		t.Fatalf("expected Trace域名不匹配 failure, got %+v", mismatchFail)
 	}
 }
