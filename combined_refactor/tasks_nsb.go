@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/netip"
@@ -560,9 +561,11 @@ func runNSBDownloadSpeed(ctx context.Context, ip string, port int, enableTLS boo
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Accept-Encoding", "identity")
 
-	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, "测速任务已终止"
+		}
 		return 0, "测速请求失败: " + err.Error()
 	}
 	defer resp.Body.Close()
@@ -571,6 +574,7 @@ func runNSBDownloadSpeed(ctx context.Context, ip string, port int, enableTLS boo
 		return 0, formatSpeedHTTPFailure(resp.StatusCode)
 	}
 
+	measuredStart := time.Now()
 	buf := make([]byte, 32*1024)
 	type readChunk struct {
 		n   int
@@ -635,7 +639,10 @@ func runNSBDownloadSpeed(ctx context.Context, ip string, port int, enableTLS boo
 	}
 
 done:
-	duration := time.Since(start)
+	if written <= 0 {
+		return 0, "0MB/s"
+	}
+	duration := time.Since(measuredStart)
 	if duration <= 0 {
 		return 0, "测速耗时异常: duration<=0"
 	}
@@ -646,35 +653,60 @@ done:
 func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent, outFile string, maxThreads, fallbackPort, speedTest int, speedURL string, enableTLS bool, delay int, resultLimit int, targetDC string, speedMin float64, speedLimit int, compact bool, scanMode string, reallinkHost string) {
 	session.sendWSMessage("log", fmt.Sprintf("开始非标优选：%s", fileName))
 
-	tmpFile, err := os.CreateTemp(".", "cfdata-nsb-*.txt")
-	if err != nil {
-		session.sendWSMessage("error", "无法创建临时文件: "+err.Error())
-		return
-	}
-	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
-
-	if _, err := io.WriteString(tmpFile, fileContent); err != nil {
-		tmpFile.Close()
-		session.sendWSMessage("error", "写入临时文件失败: "+err.Error())
-		return
-	}
-	if err := tmpFile.Close(); err != nil {
-		session.sendWSMessage("error", "关闭临时文件失败: "+err.Error())
-		return
-	}
-
 	if fallbackPort <= 0 {
 		session.sendWSMessage("error", "备用端口必须为 1-65535")
 		return
 	}
-	ips, err := readIPsWithFallbackPort(tmpPath, fallbackPort)
-	if err != nil {
-		session.sendWSMessage("error", "解析上传文件失败: "+err.Error())
+	if resultLimit <= 0 {
+		session.sendWSMessage("error", "延迟结果上限必须是非 0 正整数")
 		return
 	}
-	if len(ips) == 0 {
-		session.sendWSMessage("error", "上传文件中未找到有效的 ip 端口行")
+
+	cidrSampleLimit := resultLimit * 3
+	if cidrSampleLimit < 1024 {
+		cidrSampleLimit = 1024
+	}
+	if cidrSampleLimit > 16384 {
+		cidrSampleLimit = 16384
+	}
+	if resultLimit > cidrSampleLimit {
+		cidrSampleLimit = resultLimit
+	}
+
+	targets, cidrCount, cidrSampled := parseNSBInputsWithCIDRLimit(fileContent, fallbackPort, cidrSampleLimit)
+	if len(targets) == 0 {
+		session.sendWSMessage("error", "输入内容中未找到有效的 IP、域名或 CIDR 目标")
+		return
+	}
+	if cidrCount > 0 {
+		session.sendWSMessage("log", fmt.Sprintf("检测到 %d 条 CIDR 网段，已随机采样 %d 个待扫描地址", cidrCount, cidrSampled))
+	}
+	if len(targets) > 50 {
+		session.sendWSMessage("log", fmt.Sprintf("正在解析 %d 条目标记录...", len(targets)))
+	}
+
+	perTarget := make([][]string, len(targets))
+	resolveCanceled := runBoundedWorkers(ctx, len(targets), 24, 50, nil, func(idx int) {
+		target := targets[idx]
+		if target.port <= 0 {
+			if debugMode {
+				recordAllDebugError("nsb_parse", fmt.Sprintf("端口无效: %s %d", target.host, target.port))
+			}
+			return
+		}
+		resolveCtx, resolveCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer resolveCancel()
+		resolvedIPs, err := resolveHostToIPs(resolveCtx, target.host, 50)
+		if err != nil {
+			if debugMode {
+				recordAllDebugError("nsb_resolve", fmt.Sprintf("%s: %v", target.host, err))
+			}
+			return
+		}
+		perTarget[idx] = resolvedIPs
+	})
+	if resolveCanceled || ctx.Err() != nil {
+		session.sendWSMessage("log", "非标优选解析已终止")
 		return
 	}
 
@@ -682,34 +714,22 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		ip            string
 		port          int
 		originalInput string
-	}, 0, len(ips))
-
-	for _, item := range ips {
-		parts := strings.Fields(item)
-		if len(parts) < 2 {
-			continue
-		}
-		host := parts[0]
-		port, err := strconv.Atoi(parts[1])
-		if err != nil || port <= 0 {
-			if debugMode {
-				recordAllDebugError("nsb_parse", fmt.Sprintf("端口无效: %s", item))
+	}, 0, len(targets))
+	seenExpanded := make(map[string]bool, len(targets))
+	duplicateExpanded := 0
+	for idx, target := range targets {
+		for _, ip := range perTarget[idx] {
+			key := fmt.Sprintf("%s %d", ip, target.port)
+			if seenExpanded[key] {
+				duplicateExpanded++
+				continue
 			}
-			continue
-		}
-		resolvedIPs, err := resolveHostToIPs(ctx, host, 50)
-		if err != nil {
-			if debugMode {
-				recordAllDebugError("nsb_resolve", fmt.Sprintf("%s: %v", host, err))
-			}
-			continue
-		}
-		for _, ip := range resolvedIPs {
+			seenExpanded[key] = true
 			expandedEntries = append(expandedEntries, struct {
 				ip            string
 				port          int
 				originalInput string
-			}{ip, port, host})
+			}{ip, target.port, target.originalInput})
 		}
 	}
 
@@ -717,18 +737,18 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		session.sendWSMessage("error", "没有可扫描的有效地址")
 		return
 	}
-
-	session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，解析为 %d 个地址", len(ips), len(expandedEntries)))
-
-	if resultLimit <= 0 {
-		session.sendWSMessage("error", "延迟结果上限必须是非 0 正整数")
-		return
+	if len(expandedEntries) > 1 {
+		rand.Shuffle(len(expandedEntries), func(i, j int) {
+			expandedEntries[i], expandedEntries[j] = expandedEntries[j], expandedEntries[i]
+		})
 	}
-	if resultLimit > 0 {
-		session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 个地址，目标上限=%d", len(expandedEntries), resultLimit))
+
+	if duplicateExpanded > 0 {
+		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，解析去重为 %d 个地址（已去重 %d 个重复地址）", len(targets), len(expandedEntries), duplicateExpanded))
 	} else {
-		session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 个地址", len(expandedEntries)))
+		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，解析为 %d 个地址", len(targets), len(expandedEntries)))
 	}
+	session.sendWSMessage("log", fmt.Sprintf("开始扫描：%d 个地址，目标上限=%d", len(expandedEntries), resultLimit))
 
 	nsbResults := make([]iptestResult, 0, len(expandedEntries))
 	resMutex := &sync.Mutex{}
@@ -839,7 +859,7 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		session.sendWSMessage("log", fmt.Sprintf("开始测速：%d 条记录，线程数=%d，目标上限=%d，测速阈值=%.2fMB/s", len(nsbResults), speedTest, speedLimit, speedMin))
 
 		reportNSBProgress(session, "speed", 0, speedLimit, "测速中")
-		speedCanceled := runNSBSpeedWorkers(ctx, nsbResults, speedTest, speedLimit, speedMin, func(tested, qualified int) {
+		speedCanceled, rateLimited := runNSBSpeedWorkers(ctx, nsbResults, speedTest, speedLimit, speedMin, func(tested, qualified int) {
 			reportNSBProgress(session, "speed", min(qualified, speedLimit), speedLimit, "测速中")
 		}, func(idx int, speedErr string) {
 			res := &nsbResults[idx]
@@ -856,24 +876,22 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 				})
 				failMutex.Unlock()
 			}
-		}, func(idx int) (float64, string) {
+		}, func(workCtx context.Context, idx int) (float64, string) {
 			res := &nsbResults[idx]
-			return runNSBDownloadSpeed(ctx, res.ipAddr, res.port, enableTLS, speedURL)
+			return runNSBDownloadSpeed(workCtx, res.ipAddr, res.port, enableTLS, speedURL)
 		})
 		if speedCanceled {
 			wasCanceled = true
 		}
-		for i := range nsbResults {
-			if nsbResults[i].speedTested && nsbResults[i].speedText == "" {
-				nsbResults[i].speedText = fmt.Sprintf("%.2fMB/s", nsbResults[i].downloadSpeed/1024)
-			}
-			if nsbResults[i].speedTested && nsbResults[i].downloadSpeed/1024 >= speedMin {
-				nsbResults[i].speedQualified = true
-				qualifiedCount++
-			}
+		if rateLimited {
+			session.sendWSMessage("log", speedRateLimitMessage)
 		}
+		qualifiedCount = countNSBQualified(nsbResults)
 		sortNSBResults(nsbResults, speedTest)
-		if qualifiedCount == 0 {
+		if rateLimited {
+			completionStatus = "partial"
+			completionMessage = "检测到触发速率限制，已整理当前可用结果"
+		} else if qualifiedCount == 0 {
 			completionStatus = "failed"
 			completionMessage = "未找到符合要求的结果"
 		} else if speedLimit > 0 && qualifiedCount < speedLimit {
@@ -1060,31 +1078,29 @@ func runNSBReallinkTask(ctx context.Context, session *appSession, rows []nsbScan
 	} else if speedTest > 0 && speedLimit > 0 {
 		session.sendWSMessage("log", fmt.Sprintf("开始测速：%d 条记录，线程数=%d，目标上限=%d，测速阈值=%.2fMB/s", len(results), speedTest, speedLimit, speedMin))
 		reportNSBProgress(session, "speed", 0, speedLimit, "测速中")
-		speedCanceled := runNSBSpeedWorkers(ctx, results, speedTest, speedLimit, speedMin, func(tested, qualified int) {
+		speedCanceled, rateLimited := runNSBSpeedWorkers(ctx, results, speedTest, speedLimit, speedMin, func(tested, qualified int) {
 			reportNSBProgress(session, "speed", min(qualified, speedLimit), speedLimit, "测速中")
 		}, func(idx int, speedErr string) {
 			res := &results[idx]
 			session.sendWSMessage("nsb_scan_result", res.toNSBLiveMessage(res.speedText, compact))
-		}, func(idx int) (float64, string) {
+		}, func(workCtx context.Context, idx int) (float64, string) {
 			res := &results[idx]
-			return runNSBDownloadSpeed(ctx, res.ipAddr, res.port, enableTLS, speedURL)
+			return runNSBDownloadSpeed(workCtx, res.ipAddr, res.port, enableTLS, speedURL)
 		})
 		if speedCanceled || ctx.Err() != nil {
 			wasCanceled = true
 		}
-		for i := range results {
-			if results[i].speedTested && results[i].speedText == "" {
-				results[i].speedText = fmt.Sprintf("%.2fMB/s", results[i].downloadSpeed/1024)
-			}
-			if results[i].speedTested && results[i].downloadSpeed/1024 >= speedMin {
-				results[i].speedQualified = true
-				qualifiedCount++
-			}
+		if rateLimited {
+			session.sendWSMessage("log", speedRateLimitMessage)
 		}
+		qualifiedCount = countNSBQualified(results)
 		sortNSBResults(results, speedTest)
 		if wasCanceled {
 			completionStatus = "partial"
 			completionMessage = "任务已手动终止，已整理当前可用结果"
+		} else if rateLimited {
+			completionStatus = "partial"
+			completionMessage = "检测到触发速率限制，已整理当前可用结果"
 		} else if qualifiedCount == 0 {
 			completionStatus = "failed"
 			completionMessage = "未找到符合要求的结果"
@@ -1115,7 +1131,7 @@ func runNSBReallinkTask(ctx context.Context, session *appSession, rows []nsbScan
 func runNSBSpeedBatch(ctx context.Context, session *appSession, rows []nsbScanMessage, maxWorkers int, speedURL string, enableTLS bool, speedMin float64, speedLimit int, skipTested bool, compact bool) {
 	if speedLimit <= 0 {
 		session.sendWSMessage("log", "非标批量测速已关闭（测速上限 0）")
-		session.sendWSMessage("nsb_speed_complete", map[string]interface{}{"qualified": 0, "limit": speedLimit})
+		session.sendWSMessage("nsb_speed_complete", map[string]interface{}{"qualified": 0, "limit": speedLimit, "rateLimited": false})
 		return
 	}
 	if speedMin <= 0 {
@@ -1144,39 +1160,38 @@ func runNSBSpeedBatch(ctx context.Context, session *appSession, rows []nsbScanMe
 		} else {
 			session.sendWSMessage("log", "没有可测速的非标结果")
 		}
-		session.sendWSMessage("nsb_speed_complete", map[string]interface{}{"qualified": 0, "limit": speedLimit})
+		session.sendWSMessage("nsb_speed_complete", map[string]interface{}{"qualified": 0, "limit": speedLimit, "rateLimited": false})
 		return
 	}
 
+	sortNSBResults(results, 0)
 	session.sendWSMessage("log", fmt.Sprintf("开始非标测速：%d 条记录，线程数=%d，目标上限=%d，测速阈值=%.2fMB/s", len(results), maxWorkers, speedLimit, speedMin))
 	reportNSBProgress(session, "speed", 0, speedLimit, "测速中")
-	speedCanceled := runNSBSpeedWorkers(ctx, results, maxWorkers, speedLimit, speedMin, func(tested, qualified int) {
-		reportNSBProgress(session, "speed", qualified, speedLimit, "测速中")
+	speedCanceled, rateLimited := runNSBSpeedWorkers(ctx, results, maxWorkers, speedLimit, speedMin, func(tested, qualified int) {
+		reportNSBProgress(session, "speed", min(qualified, speedLimit), speedLimit, "测速中")
 	}, func(idx int, speedErr string) {
 		res := &results[idx]
 		session.sendWSMessage("nsb_scan_result", res.toNSBLiveMessage(res.speedText, compact))
-	}, func(idx int) (float64, string) {
+	}, func(workCtx context.Context, idx int) (float64, string) {
 		res := &results[idx]
-		return runNSBDownloadSpeed(ctx, res.ipAddr, res.port, enableTLS, speedURL)
+		return runNSBDownloadSpeed(workCtx, res.ipAddr, res.port, enableTLS, speedURL)
 	})
 
-	qualifiedCount := 0
-	for i := range results {
-		if results[i].speedTested && results[i].speedText == "" {
-			results[i].speedText = fmt.Sprintf("%.2fMB/s", results[i].downloadSpeed/1024)
-		}
-		if results[i].speedTested && results[i].downloadSpeed/1024 >= speedMin {
-			results[i].speedQualified = true
-			qualifiedCount++
-		}
+	if rateLimited {
+		session.sendWSMessage("log", speedRateLimitMessage)
 	}
+	qualifiedCount := countNSBQualified(results)
 	if speedCanceled || ctx.Err() != nil {
 		session.sendWSMessage("log", "非标批量测速已终止")
 		return
 	}
 	totalQualified := countNSBTotalQualified(rows, results, speedMin)
-	session.sendWSMessage("log", fmt.Sprintf("非标批量测速完成，达标 %d/%d，总达标 %d", qualifiedCount, speedLimit, totalQualified))
-	session.sendWSMessage("nsb_speed_complete", map[string]interface{}{"qualified": qualifiedCount, "totalQualified": totalQualified, "limit": speedLimit})
+	if rateLimited {
+		session.sendWSMessage("log", fmt.Sprintf("非标批量测速已因速率限制停止，达标 %d/%d，总达标 %d", qualifiedCount, speedLimit, totalQualified))
+	} else {
+		session.sendWSMessage("log", fmt.Sprintf("非标批量测速完成，达标 %d/%d，总达标 %d", qualifiedCount, speedLimit, totalQualified))
+	}
+	session.sendWSMessage("nsb_speed_complete", map[string]interface{}{"qualified": qualifiedCount, "totalQualified": totalQualified, "limit": speedLimit, "rateLimited": rateLimited})
 }
 
 func countNSBTotalQualified(rows []nsbScanMessage, updated []iptestResult, speedMin float64) int {
@@ -1211,6 +1226,7 @@ func nsbMessageToResult(row nsbScanMessage) (iptestResult, bool) {
 		region:        row.Region,
 		city:          row.City,
 		latency:       row.Latency,
+		tcpDuration:   parseLatencyDuration(row.Latency),
 		lossRate:      parsePercent(row.LossRate),
 		outboundIP:    row.OutboundIP,
 		ipType:        row.IPType,
@@ -1228,6 +1244,19 @@ func nsbMessageToResult(row nsbScanMessage) (iptestResult, bool) {
 		speedText:     row.Speed,
 		originalInput: row.OriginalInput,
 	}, true
+}
+
+func parseLatencyDuration(value string) time.Duration {
+	trimmed := strings.TrimSpace(strings.ToLower(value))
+	trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, "ms"))
+	if trimmed == "" || trimmed == "-" {
+		return time.Duration(1<<62 - 1)
+	}
+	ms, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || ms < 0 {
+		return time.Duration(1<<62 - 1)
+	}
+	return time.Duration(ms * float64(time.Millisecond))
 }
 
 func parsePercent(value string) float64 {
@@ -1250,8 +1279,11 @@ func getNSBSpeedStatus(value string, speedMin float64) string {
 	if text == "" || text == "-" || text == "未测速" {
 		return "untested"
 	}
+	if strings.HasPrefix(text, "测速失败") || text == "0MB/s" {
+		return "unqualified"
+	}
 	if strings.Contains(text, "MB/s") {
-		speed, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(text, "MB/s")), "MB/s"), 64)
+		speed, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(text, "MB/s")), 64)
 		if err == nil && speed >= speedMin {
 			return "qualified"
 		}
@@ -1259,16 +1291,32 @@ func getNSBSpeedStatus(value string, speedMin float64) string {
 	return "unqualified"
 }
 
-func runNSBSpeedWorkers(ctx context.Context, results []iptestResult, maxWorkers, targetQualified int, speedMin float64, onProgress func(tested, qualified int), onResult func(idx int, speedErr string), work func(idx int) (float64, string)) bool {
+func countNSBQualified(results []iptestResult) int {
+	count := 0
+	for i := range results {
+		if results[i].speedTested && results[i].speedText == "" {
+			results[i].speedText = fmt.Sprintf("%.2fMB/s", results[i].downloadSpeed/1024)
+		}
+		if results[i].speedQualified {
+			count++
+		}
+	}
+	return count
+}
+
+func runNSBSpeedWorkers(ctx context.Context, results []iptestResult, maxWorkers, targetQualified int, speedMin float64, onProgress func(tested, qualified int), onResult func(idx int, speedErr string), work func(ctx context.Context, idx int) (float64, string)) (bool, bool) {
 	if len(results) == 0 {
-		return false
+		return false, false
 	}
 	if maxWorkers <= 0 {
 		maxWorkers = 1
 	}
 	if targetQualified <= 0 {
-		return false
+		return false, false
 	}
+
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	defer cancelWorkers()
 
 	type speedDone struct {
 		idx int
@@ -1281,27 +1329,34 @@ func runNSBSpeedWorkers(ctx context.Context, results []iptestResult, maxWorkers,
 		defer wg.Done()
 		for idx := range jobs {
 			select {
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				return
 			default:
 			}
-			speed, speedErr := work(idx)
+			speed, speedErr := work(workerCtx, idx)
 			select {
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				return
 			default:
 			}
 			results[idx].downloadSpeed = speed
 			results[idx].speedTested = true
 			if speedErr != "" {
-				results[idx].speedText = "测速失败"
+				results[idx].speedQualified = false
+				if isSpeedRateLimited(speedErr) {
+					results[idx].speedText = speedErr
+				} else if speedErr == "0MB/s" {
+					results[idx].speedText = "0MB/s"
+				} else {
+					results[idx].speedText = "测速失败"
+				}
 			} else {
 				results[idx].speedText = fmt.Sprintf("%.2fMB/s", speed/1024)
 				results[idx].speedQualified = speed/1024 >= speedMin
 			}
 			select {
 			case done <- speedDone{idx: idx, err: speedErr}:
-			case <-ctx.Done():
+			case <-workerCtx.Done():
 				return
 			}
 		}
@@ -1317,7 +1372,8 @@ func runNSBSpeedWorkers(ctx context.Context, results []iptestResult, maxWorkers,
 	inFlight := 0
 	completed := 0
 	qualified := 0
-	wasCanceled := false
+	consecutiveRateLimited := 0
+	rateLimited := false
 	shouldSend := func() bool {
 		return next < len(results) && qualified+inFlight < targetQualified
 	}
@@ -1329,21 +1385,33 @@ func runNSBSpeedWorkers(ctx context.Context, results []iptestResult, maxWorkers,
 		}
 		select {
 		case <-ctx.Done():
-			wasCanceled = true
-			next = len(results)
+			cancelWorkers()
 			close(jobs)
-			return true
+			wg.Wait()
+			return true, false
 		case item := <-done:
 			inFlight--
 			completed++
 			if results[item.idx].speedQualified {
 				qualified++
 			}
+			if isSpeedRateLimited(item.err) {
+				consecutiveRateLimited++
+			} else {
+				consecutiveRateLimited = 0
+			}
 			if onResult != nil {
 				onResult(item.idx, item.err)
 			}
 			if onProgress != nil {
 				onProgress(completed, qualified)
+			}
+			if consecutiveRateLimited >= 3 {
+				rateLimited = true
+				cancelWorkers()
+				close(jobs)
+				wg.Wait()
+				return ctx.Err() != nil, true
 			}
 		case jobCh <- next:
 			next++
@@ -1352,7 +1420,7 @@ func runNSBSpeedWorkers(ctx context.Context, results []iptestResult, maxWorkers,
 	}
 	close(jobs)
 	wg.Wait()
-	return wasCanceled
+	return ctx.Err() != nil, rateLimited
 }
 
 func scanModeLabel(scanMode string) string {

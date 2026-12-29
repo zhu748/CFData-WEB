@@ -89,6 +89,11 @@ func reportNSBProgress(session *appSession, phase string, current, total int, te
 	percentage := 0.0
 	if total > 0 {
 		percentage = float64(current) / float64(total) * 100
+		if percentage < 0 {
+			percentage = 0
+		} else if percentage > 100 {
+			percentage = 100
+		}
 	}
 	session.sendWSMessage("nsb_progress", map[string]interface{}{
 		"phase":   phase,

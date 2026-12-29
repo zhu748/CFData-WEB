@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
@@ -86,37 +87,264 @@ func defaultNSBPort(enableTLS bool) int {
 	return 80
 }
 
+const defaultNSBCIDRSampleLimit = 2048
+
+type nsbTargetEntry struct {
+	host          string
+	port          int
+	originalInput string
+}
+
+type nsbCIDREntry struct {
+	prefix netip.Prefix
+	port   int
+}
+
 func parseNSBInputs(content string, fallbackPort int) []string {
-	var endpoints []nsbEndpoint
+	entries, _, _ := parseNSBInputsWithCIDRLimit(content, fallbackPort, defaultNSBCIDRSampleLimit)
+	items := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		items = append(items, fmt.Sprintf("%s %d", entry.host, entry.port))
+	}
+	return items
+}
+
+func parseNSBInputsWithCIDRLimit(content string, fallbackPort int, maxCIDRSamples int) ([]nsbTargetEntry, int, int) {
+	if maxCIDRSamples <= 0 {
+		maxCIDRSamples = defaultNSBCIDRSampleLimit
+	}
+	if extracted, ok := extractVPS789JSONTargets(content); ok {
+		content = extracted
+	}
+
+	var entries []nsbTargetEntry
 	seen := make(map[string]bool)
-	add := func(ep nsbEndpoint) {
-		ep.host = normalizeNSBHost(ep.host)
-		if !isValidNSBHost(ep.host) || !isValidPort(ep.port) {
+	addEntry := func(entry nsbTargetEntry) {
+		entry.host = normalizeNSBHost(entry.host)
+		if !isValidNSBHost(entry.host) || !isValidPort(entry.port) {
 			return
 		}
-		key := fmt.Sprintf("%s %d", ep.host, ep.port)
+		if entry.originalInput == "" {
+			entry.originalInput = entry.host
+		}
+		key := fmt.Sprintf("%s %d", entry.host, entry.port)
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		endpoints = append(endpoints, ep)
-	}
-	for _, ep := range parseNSBCSVDocument(content, fallbackPort) {
-		add(ep)
+		entries = append(entries, entry)
 	}
 
+	for _, ep := range parseNSBCSVDocument(content, fallbackPort) {
+		addEntry(nsbTargetEntry{host: ep.host, port: ep.port, originalInput: normalizeNSBHost(ep.host)})
+	}
+
+	var cidrs []nsbCIDREntry
+	seenCIDR := make(map[string]bool)
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	for scanner.Scan() {
-		for _, ep := range parseNSBLine(scanner.Text(), fallbackPort) {
-			add(ep)
+		line := scanner.Text()
+		if isNSBCommentLine(line) {
+			continue
+		}
+		if prefix, port, ok := parseNSBCIDRLine(line, fallbackPort); ok {
+			key := fmt.Sprintf("%s %d", prefix.String(), port)
+			if !seenCIDR[key] {
+				seenCIDR[key] = true
+				cidrs = append(cidrs, nsbCIDREntry{prefix: prefix, port: port})
+			}
+			continue
+		}
+		for _, ep := range parseNSBLine(line, fallbackPort) {
+			addEntry(nsbTargetEntry{host: ep.host, port: ep.port, originalInput: normalizeNSBHost(ep.host)})
 		}
 	}
 
-	items := make([]string, 0, len(endpoints))
-	for _, ep := range endpoints {
-		items = append(items, fmt.Sprintf("%s %d", ep.host, ep.port))
+	sampled := sampleNSBCIDREntries(cidrs, maxCIDRSamples, seen)
+	entries = append(entries, sampled...)
+	return entries, len(cidrs), len(sampled)
+}
+
+func extractVPS789JSONTargets(content string) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(content, "\ufeff"))
+	if !strings.HasPrefix(trimmed, "{") {
+		return "", false
 	}
-	return items
+	var payload struct {
+		Data map[string][]struct {
+			IP string `json:"ip"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil || len(payload.Data) == 0 {
+		return "", false
+	}
+	keys := make([]string, 0, len(payload.Data))
+	for key := range payload.Data {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, 20)
+	for _, key := range keys {
+		for _, item := range payload.Data[key] {
+			value := strings.TrimSpace(item.IP)
+			if value != "" {
+				lines = append(lines, value)
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return "", false
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+func isNSBCommentLine(line string) bool {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+	return trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, ";")
+}
+
+func parseNSBCIDRLine(line string, fallbackPort int) (netip.Prefix, int, bool) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
+	if trimmed == "" || !strings.Contains(trimmed, "/") {
+		return netip.Prefix{}, 0, false
+	}
+	if idx := strings.IndexByte(trimmed, '#'); idx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	if trimmed == "" {
+		return netip.Prefix{}, 0, false
+	}
+
+	fields := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == ',' || r == '，' || r == ';' || r == '；' || r == '|'
+	})
+	if len(fields) == 0 {
+		return netip.Prefix{}, 0, false
+	}
+
+	target := cleanNSBToken(fields[0])
+	port := fallbackPort
+
+	if strings.HasPrefix(fields[0], "[") {
+		if closeIdx := strings.IndexByte(fields[0], ']'); closeIdx > 1 {
+			inside := strings.TrimSpace(fields[0][1:closeIdx])
+			rest := strings.TrimSpace(fields[0][closeIdx+1:])
+			target = inside
+			if strings.HasPrefix(rest, ":") {
+				parsedPort, ok := parsePort(rest[1:])
+				if !ok {
+					return netip.Prefix{}, 0, false
+				}
+				port = parsedPort
+			} else if rest != "" {
+				return netip.Prefix{}, 0, false
+			}
+		}
+	} else if strings.Count(target, ":") == 1 {
+		hostPart, portPart, ok := strings.Cut(target, ":")
+		if ok {
+			parsedPort, valid := parsePort(portPart)
+			if !valid {
+				return netip.Prefix{}, 0, false
+			}
+			target = hostPart
+			port = parsedPort
+		}
+	}
+
+	prefix, err := netip.ParsePrefix(target)
+	if err != nil {
+		return netip.Prefix{}, 0, false
+	}
+	prefix = prefix.Masked()
+	if port == fallbackPort && len(fields) > 1 {
+		for _, extra := range fields[1:] {
+			if parsedPort, ok := parsePort(extra); ok {
+				port = parsedPort
+				break
+			}
+		}
+	}
+	if !isValidPort(port) {
+		return netip.Prefix{}, 0, false
+	}
+	return prefix, port, true
+}
+
+func randomIPFromPrefix(prefix netip.Prefix) (netip.Addr, bool) {
+	prefix = prefix.Masked()
+	if !prefix.IsValid() {
+		return netip.Addr{}, false
+	}
+	addr := prefix.Addr()
+	bits := prefix.Bits()
+	totalBits := addr.BitLen()
+	raw := addr.AsSlice()
+	buf := make([]byte, len(raw))
+	copy(buf, raw)
+
+	hostBits := totalBits - bits
+	for i := len(buf) - 1; i >= 0 && hostBits > 0; i-- {
+		bitsThisByte := hostBits
+		if bitsThisByte > 8 {
+			bitsThisByte = 8
+		}
+		buf[i] |= byte(rand.Intn(1 << uint(bitsThisByte)))
+		hostBits -= bitsThisByte
+	}
+	return netip.AddrFromSlice(buf)
+}
+
+func sampleNSBCIDREntries(cidrs []nsbCIDREntry, maxSamples int, seen map[string]bool) []nsbTargetEntry {
+	if len(cidrs) == 0 || maxSamples <= 0 {
+		return nil
+	}
+	shuffled := append([]nsbCIDREntry(nil), cidrs...)
+	rand.Shuffle(len(shuffled), func(i, j int) {
+		shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+	})
+
+	exhausted := make([]bool, len(shuffled))
+	dupStreak := make([]int, len(shuffled))
+	active := len(shuffled)
+	sampled := make([]nsbTargetEntry, 0, min(maxSamples, len(shuffled)*4))
+	maxAttempts := max(maxSamples*4, len(shuffled)*8)
+
+	for attempt := 0; len(sampled) < maxSamples && active > 0 && attempt < maxAttempts; attempt++ {
+		idx := attempt % len(shuffled)
+		if exhausted[idx] {
+			continue
+		}
+		item := shuffled[idx]
+		addr, ok := randomIPFromPrefix(item.prefix)
+		if !ok {
+			exhausted[idx] = true
+			active--
+			continue
+		}
+		ipStr := addr.String()
+		key := fmt.Sprintf("%s %d", ipStr, item.port)
+		if seen[key] {
+			dupStreak[idx]++
+			if item.prefix.Bits() == item.prefix.Addr().BitLen() || dupStreak[idx] >= 8 {
+				exhausted[idx] = true
+				active--
+			}
+			continue
+		}
+		seen[key] = true
+		dupStreak[idx] = 0
+		sampled = append(sampled, nsbTargetEntry{
+			host:          ipStr,
+			port:          item.port,
+			originalInput: item.prefix.String(),
+		})
+		if item.prefix.Bits() == item.prefix.Addr().BitLen() {
+			exhausted[idx] = true
+			active--
+		}
+	}
+	return sampled
 }
 
 func parseNSBCSVDocument(content string, fallbackPort int) []nsbEndpoint {

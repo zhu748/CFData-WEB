@@ -1792,8 +1792,8 @@
             <div id="nsbControls" class="hidden">
                 <div class="control-title">
                     <span>非标参数</span>
-                    <span style="font-size:12px;color:var(--text-secondary);">支持上传 txt/csv 文件或填写网络
-                        URL（二选一）；若识别失败，请整理为每行一个目标，格式：IP 空格 端口，例如 1.2.3.4 443</span>
+                    <span style="font-size:12px;color:var(--text-secondary);">支持上传 txt/csv 文件、选择内置在线优选渠道/BestCF 域名或填写网络
+                        URL（二选一）；支持 IP / 域名 / CIDR，如 1.2.3.4 443</span>
                 </div>
                 <div class="option-item full-width">
                     <span class="label" title="支持 txt/csv 格式">📄 IP 文件</span>
@@ -1801,9 +1801,39 @@
                         onchange="syncNSBInputMode('file')">
                 </div>
                 <div class="option-item full-width">
-                    <span class="label" title="从网络地址获取 IP 列表">🌐 网络 URL</span>
-                    <input id="nsbSourceUrl" type="url" placeholder="https://example.com/ip-list.txt"
-                        oninput="syncNSBInputMode('url')">
+                    <span class="label" title="选择 edgetunnel 在线优选 IP 库、运营商/API、BestCF 官方域名，或手动输入网络 URL">🌐 网络 URL</span>
+                    <div class="field-with-action">
+                        <select id="nsbSourceUrlPreset" class="speed-url-select" onchange="applyNSBSourceUrlPreset()">
+                            <option value="custom" selected>手动输入</option>
+                            <optgroup label="edgetunnel 在线优选 IP 库">
+                                <option value="https://api.check.proxyip.cmliussss.net/ips-v4">CF官方列表v4</option>
+                                <option value="https://api.check.proxyip.cmliussss.net/ips-v6">CF官方列表v6</option>
+                                <option value="https://raw.githubusercontent.com/cmliu/cmliu/main/CF-CIDR.txt">CM优选列表v4</option>
+                                <option value="https://raw.githubusercontent.com/ipverse/asn-ip/master/as/13335/ipv4-aggregated.txt">AS13335列表v4</option>
+                                <option value="https://raw.githubusercontent.com/ipverse/asn-ip/master/as/13335/ipv6-aggregated.txt">AS13335列表v6</option>
+                                <option value="https://raw.githubusercontent.com/ipverse/asn-ip/master/as/209242/ipv4-aggregated.txt">AS209242列表v4</option>
+                                <option value="https://raw.githubusercontent.com/ipverse/asn-ip/master/as/209242/ipv6-aggregated.txt">AS209242列表v6</option>
+                            </optgroup>
+                            <optgroup label="edgetunnel 运营商 / API">
+                                <option value="https://raw.githubusercontent.com/cmliu/cmliu/main/CF-CIDR/cmcc.txt">CM移动优选v4</option>
+                                <option value="https://raw.githubusercontent.com/cmliu/cmliu/main/CF-CIDR/cu.txt">CM联通优选v4</option>
+                                <option value="https://raw.githubusercontent.com/cmliu/cmliu/main/CF-CIDR/ct.txt">CM电信优选v4</option>
+                                <option value="https://raw.githubusercontent.com/cmliu/WorkerVless2sub/main/addressesapi.txt">CM优选API</option>
+                            </optgroup>
+                            <optgroup label="BestCF 优选域名">
+                                <option value="https://raw.githubusercontent.com/cmliu/CF-Pages-BestCF/main/cf_domains.txt">BestCF官方域名</option>
+                            </optgroup>
+                            <optgroup label="VPS789 实时优选">
+                                <option value="https://vps789.com/public/sum/cfIpTop20">VPS789官方Top20</option>
+                                <option value="https://bestcf.tools12345.com/vps789/top100.txt">VPS789域名TOP100</option>
+                                <option value="https://vps789.com/openApi/cfIpApi">VPS789官方三网IP</option>
+                            </optgroup>
+                        </select>
+                        <input id="nsbSourceUrl" type="url" placeholder="https://example.com/ip-list.txt"
+                            oninput="onNSBSourceUrlInput()">
+                        <button class="mini-action-btn" title="清空网络 URL"
+                            onclick="clearNSBSourceUrl()">↺</button>
+                    </div>
                 </div>
                 <div class="option-item">
                     <span class="label" title="未指定端口时使用的默认端口">🚪 备用端口</span>
@@ -2505,6 +2535,7 @@
         const nsbControls = document.getElementById('nsbControls');
         const fileInput = document.getElementById('nsbFileInput');
         const nsbSourceUrlInput = document.getElementById('nsbSourceUrl');
+        const nsbSourceUrlPresetSelect = document.getElementById('nsbSourceUrlPreset');
 
         document.getElementById('nsbFileInput').addEventListener('change', e => {
             const file = e.target.files[0];
@@ -2525,11 +2556,58 @@
             reader.readAsText(file);
         });
 
+        function isBuiltInNSBSourceUrl(url) {
+            if (!nsbSourceUrlPresetSelect || !url) return false;
+            return Array.from(nsbSourceUrlPresetSelect.options).some(opt => opt.value !== 'custom' && opt.value === url);
+        }
+
+        function syncNSBSourceUrlPreset() {
+            if (!nsbSourceUrlPresetSelect || !nsbSourceUrlInput) return;
+            const current = nsbSourceUrlInput.value.trim();
+            if (isBuiltInNSBSourceUrl(current)) {
+                nsbSourceUrlPresetSelect.value = current;
+            } else {
+                nsbSourceUrlPresetSelect.value = 'custom';
+            }
+        }
+
+        function applyNSBSourceUrlPreset() {
+            if (!nsbSourceUrlPresetSelect || !nsbSourceUrlInput) return;
+            const value = nsbSourceUrlPresetSelect.value;
+            if (value === 'custom') {
+                if (isBuiltInNSBSourceUrl(nsbSourceUrlInput.value.trim())) {
+                    nsbSourceUrlInput.value = '';
+                }
+                nsbSourceUrlInput.focus();
+                syncNSBInputMode();
+                return;
+            }
+            nsbSourceUrlInput.value = value;
+            syncNSBInputMode('url');
+        }
+
+        function onNSBSourceUrlInput() {
+            syncNSBSourceUrlPreset();
+            syncNSBInputMode('url');
+        }
+
+        function clearNSBSourceUrl() {
+            if (nsbSourceUrlInput) {
+                nsbSourceUrlInput.value = '';
+                nsbSourceUrlInput.focus();
+            }
+            if (nsbSourceUrlPresetSelect) {
+                nsbSourceUrlPresetSelect.value = 'custom';
+            }
+            syncNSBInputMode();
+        }
+
         function syncNSBInputMode(preferred) {
             const hasFile = !!(fileInput && fileInput.files && fileInput.files.length);
             const hasURL = !!(nsbSourceUrlInput && nsbSourceUrlInput.value.trim());
             if (preferred === 'file' && hasFile && nsbSourceUrlInput) {
                 nsbSourceUrlInput.value = '';
+                if (nsbSourceUrlPresetSelect) nsbSourceUrlPresetSelect.value = 'custom';
             } else if (preferred === 'url' && hasURL && fileInput) {
                 fileInput.value = '';
                 uploadedFileName = '';
@@ -2874,6 +2952,7 @@
             if (n.compactView) setValue('nsbCompactView', n.compactView);
             setValue('nsbOutFile', n.outFile);
             setValue('nsbSourceUrl', n.sourceUrl);
+            syncNSBSourceUrlPreset();
             if (n.relinkPreset !== undefined) {
                 setValue('nsbRelinkPreset', n.relinkPreset);
                 if (n.relinkHost !== undefined) setValue('nsbRelinkHost', n.relinkHost);
@@ -4066,9 +4145,10 @@
             const hrefIP = encodeURIComponent(rawIP);
             let domainIcon = '';
             if (originalInput && originalInput !== rawIP) {
-                const isDomain = /[a-zA-Z]/.test(originalInput);
-                if (isDomain) {
-                    const safeSource = escapeHTML(originalInput);
+                const safeSource = escapeHTML(originalInput);
+                if (originalInput.includes('/')) {
+                    domainIcon = `<span class="ip-detail-link" title="来源网段: ${safeSource}" onclick="event.stopPropagation()" style="cursor:default;">ⓒ</span>`;
+                } else if (!originalInput.includes(':') && /[a-zA-Z]/.test(originalInput)) {
                     domainIcon = `<span class="ip-detail-link" title="来源域名: ${safeSource}" onclick="event.stopPropagation()" style="cursor:default;">ⓗ</span>`;
                 }
             }

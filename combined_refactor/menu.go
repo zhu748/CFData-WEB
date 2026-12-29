@@ -435,20 +435,39 @@ func runSettingsWizard(fileCfg *cliFileConfig) int {
 			}
 			fileCfg.SourceURL = ""
 		} else {
-			for {
-				v, o := askLine("网络URL", displayOrEmpty(fileCfg.SourceURL), "格式: http(s):// 地址，返回 IP 列表文本")
-				if o != promptOK {
-					return o
+			choices := make([]string, 0, len(nsbSourcePresets)+1)
+			choices = append(choices, "手动输入网络 URL")
+			defaultChoice := 0
+			_, currentLabel := resolveNSBSourceURL(fileCfg.SourceURL)
+			for i, preset := range nsbSourcePresets {
+				choices = append(choices, fmt.Sprintf("[%s] %s (%s)", preset.Group, preset.Label, preset.Key))
+				if currentLabel != "" && preset.Label == currentLabel {
+					defaultChoice = i + 1
 				}
-				if v == "" {
-					if strings.TrimSpace(fileCfg.SourceURL) != "" {
-						break
+			}
+			srcIdx, o := askChoice("网络来源", "选择内置在线优选渠道/BestCF 域名，或手动输入 URL", choices, defaultChoice)
+			if o != promptOK {
+				return o
+			}
+			if srcIdx > 0 {
+				fileCfg.SourceURL = nsbSourcePresets[srcIdx-1].URL
+			} else {
+				for {
+					v, o := askLine("网络URL", displayOrEmpty(fileCfg.SourceURL), "格式: http(s):// 地址或内置渠道标识（如 et-cf-v4、et-cmcc-v4、bestcf-domains）")
+					if o != promptOK {
+						return o
 					}
-					fmt.Println("    不能为空，请输入网络URL")
-					continue
+					if v == "" {
+						if strings.TrimSpace(fileCfg.SourceURL) != "" {
+							break
+						}
+						fmt.Println("    不能为空，请输入网络URL")
+						continue
+					}
+					resolved, _ := resolveNSBSourceURL(v)
+					fileCfg.SourceURL = resolved
+					break
 				}
-				fileCfg.SourceURL = v
-				break
 			}
 			fileCfg.File = ""
 		}

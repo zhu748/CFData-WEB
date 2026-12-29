@@ -207,14 +207,17 @@ func runOfficialSpeedTestsCore(ctx context.Context, results []TestResult, port i
 			}
 			onResult(i+1, len(results), len(qualified), results[i])
 		}
-		if !interSpeedPause() {
-			return results, qualified
-		}
 		if consecutiveRateLimited >= 3 {
 			if onRateLimited != nil {
 				onRateLimited()
 			}
 			break
+		}
+		if (limit > 0 && len(qualified) >= limit) || i == len(results)-1 {
+			break
+		}
+		if !interSpeedPause() {
+			return results, qualified
 		}
 	}
 	return results, qualified

@@ -266,10 +266,12 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				session.sendWSMessage("error", "请选择本地文件或网络URL（二选一）")
 				return
 			}
+			sourceLabel := ""
 			if hasSourceURL {
+				params.SourceURL, sourceLabel = resolveNSBSourceURL(params.SourceURL)
 				parsedURL, err := url.Parse(params.SourceURL)
 				if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-					session.sendWSMessage("error", "网络URL必须是有效的 http/https 地址")
+					session.sendWSMessage("error", "网络URL必须是有效的 http/https 地址或内置渠道标识")
 					return
 				}
 			}
@@ -281,7 +283,8 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				fileName := params.FileName
 				fileContent := params.FileContent
 				if hasSourceURL {
-					session.sendWSMessage("log", "正在获取非标网络输入: "+params.SourceURL)
+					display := formatNSBSourceDisplay(params.SourceURL, sourceLabel)
+					session.sendWSMessage("log", "正在获取非标网络输入: "+display)
 					content, err := getURLContentViaProxy(ctx, params.SourceURL)
 					if err != nil {
 						if ctx.Err() != nil {
@@ -290,7 +293,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 						session.sendWSMessage("error", "获取非标网络输入失败: "+err.Error())
 						return
 					}
-					fileName = params.SourceURL
+					fileName = display
 					fileContent = content
 				}
 				runNSBTask(ctx, session, fileName, fileContent, params.OutFile, params.MaxThreads, params.FallbackPort, params.SpeedTest, params.SpeedURL, params.EnableTLS, params.Delay, params.ResultLimit, params.DC, params.SpeedMin, params.SpeedLimit, params.Compact, scanMode, params.RelinkHost)
