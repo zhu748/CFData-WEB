@@ -305,7 +305,7 @@ func TestBuildDomainTraceURLAndDirectProbe(t *testing.T) {
 
 	res, failure := scanNSBEntryDomainWithClient(context.Background(), "skk.moe", 443, "https", func(_ int64) string {
 		return srv.URL
-	}, srv.Client(), 500, "HKG", 0)
+	}, srv.Client(), 500, "HKG", 0, "")
 	if failure != nil || res == nil {
 		t.Fatalf("expected direct domain probe success, res=%+v failure=%+v", res, failure)
 	}
@@ -330,7 +330,7 @@ func TestBuildDomainTraceURLAndDirectProbe(t *testing.T) {
 	// Host mismatch should fail
 	_, mismatchFail := scanNSBEntryDomainWithClient(context.Background(), "other.example.com", 443, "https", func(_ int64) string {
 		return srv.URL
-	}, srv.Client(), 500, "", 1)
+	}, srv.Client(), 500, "", 1, "")
 	if mismatchFail == nil || mismatchFail.reason != "Trace域名不匹配" {
 		t.Fatalf("expected Trace域名不匹配 failure, got %+v", mismatchFail)
 	}

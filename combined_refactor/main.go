@@ -88,10 +88,40 @@ func checkAndPrintUpdate(prefix string) {
 	}
 }
 
+// debugFlagValues 为 -debug 可接的等级/开关取值（见 setDebugFlag）。
+var debugFlagValues = map[string]struct{}{
+	"all": {}, "full": {}, "全部": {}, "error": {}, "err": {}, "program": {},
+	"true": {}, "false": {}, "yes": {}, "no": {}, "y": {}, "n": {}, "on": {}, "off": {}, "1": {}, "0": {},
+}
+
+// rewriteDebugFlagArgs 把 "-debug all" 这类"标志 + 等级"写法改写成 "-debug=all"。
+// -debug 以 IsBoolFlag 方式注册，不会吞掉下一个参数；若不改写，"all" 会成为位置参数，
+// flag 包在其后停止解析，导致后面的所有参数（-out、-skipgeo 等）被静默忽略。
+func rewriteDebugFlagArgs(osArgs []string) []string {
+	if len(osArgs) <= 2 {
+		return osArgs
+	}
+	rewritten := append([]string(nil), osArgs[:1]...)
+	for i := 1; i < len(osArgs); i++ {
+		arg := osArgs[i]
+		if (arg == "-debug" || arg == "--debug") && i+1 < len(osArgs) {
+			next := strings.ToLower(strings.TrimSpace(osArgs[i+1]))
+			if _, ok := debugFlagValues[next]; ok {
+				rewritten = append(rewritten, "-debug="+next)
+				i++
+				continue
+			}
+		}
+		rewritten = append(rewritten, arg)
+	}
+	return rewritten
+}
+
 func rewriteBoolFlagArgs() {
 	if len(os.Args) <= 2 {
 		return
 	}
+	os.Args = rewriteDebugFlagArgs(os.Args)
 	boolSet := map[string]struct{}{}
 	for _, n := range boolFlagNames {
 		boolSet[n] = struct{}{}

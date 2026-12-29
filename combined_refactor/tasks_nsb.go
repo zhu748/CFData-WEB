@@ -95,7 +95,7 @@ func resolveHostToIPs(ctx context.Context, host string, maxIPs int) ([]string, e
 	return result, nil
 }
 
-func scanNSBEntryHTTP(ctx context.Context, item string, fallbackPort int, enableTLS bool, delay int, targetDC string, inputIndex int) (*iptestResult, *nsbFailureRecord) {
+func scanNSBEntryHTTP(ctx context.Context, item string, fallbackPort int, enableTLS bool, delay int, targetDC string, inputIndex int, traceHost string) (*iptestResult, *nsbFailureRecord) {
 	mul := latencyMultiplier(scanModeHTTPing, enableTLS)
 	effectiveDelay := int(float64(delay) * mul)
 
@@ -148,6 +148,7 @@ func scanNSBEntryHTTP(ctx context.Context, item string, fallbackPort int, enable
 	if enableTLS {
 		protocol = "https://"
 	}
+	traceURL, sniHost := nsbTraceTarget(protocol, traceHost)
 
 	httpCtx, httpCancel := context.WithTimeout(ctx, maxDuration)
 	defer httpCancel()
@@ -155,14 +156,14 @@ func scanNSBEntryHTTP(ctx context.Context, item string, fallbackPort int, enable
 		Dial: func(network, addr string) (net.Conn, error) {
 			return conn, nil
 		},
-		TLSClientConfig: tlsConfigWithRootCAs("speed.cloudflare.com"),
+		TLSClientConfig: tlsConfigWithRootCAs(sniHost),
 	}
 	client := http.Client{
 		Transport: wrapDebugTransport("nsb-httping", transport),
 	}
 
 	reqStart := time.Now()
-	req, err := http.NewRequestWithContext(httpCtx, "GET", protocol+requestURL, nil)
+	req, err := http.NewRequestWithContext(httpCtx, "GET", traceURL, nil)
 	if err != nil {
 		closeConn()
 		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: ipAddr, port: portStr, phase: "scan", reason: "构建请求失败", detail: err.Error()}
@@ -240,6 +241,80 @@ func scanNSBEntryHTTP(ctx context.Context, item string, fallbackPort int, enable
 
 const domainTraceMeasureCount = 3
 
+// domainTraceWarmupAttempts 为阶段一（建连并取 trace 参数）的最大尝试次数。
+// 与 cmliu/CF-Pages-BestCF 的 TRACE_RETRY_LIMIT=3 一致：首次失败后最多再试 3 次，合计 4 次；
+// 弱网/丢包环境下域名可用数量明显少于 BestCF，主要就是重试次数不足。
+const domainTraceWarmupAttempts = 4
+
+// nsbEntryTimeout 返回单条目的总时限。IP 条目沿用 10s；域名条目按"阶段一尝试次数 × 预热超时 +
+// 3 次测量 × 测量超时 + 2s 余量"放宽，避免重试尚未用尽就被整体超时截断。
+func nsbEntryTimeout(isDomain bool, delay int) time.Duration {
+	if !isDomain {
+		return 10 * time.Second
+	}
+	warmup, measure := domainTraceTimeouts(delay)
+	return time.Duration(domainTraceWarmupAttempts)*warmup + time.Duration(domainTraceMeasureCount)*measure + 2*time.Second
+}
+
+// domainTraceTimeouts 返回阶段一（建连/预热）与阶段二（测量）的单请求超时。
+func domainTraceTimeouts(delay int) (time.Duration, time.Duration) {
+	warmupTimeout := 3 * time.Second
+	measureTimeout := 3 * time.Second
+	if delay > 0 {
+		warmupTimeout = time.Duration(delay) * time.Millisecond * 3
+		if warmupTimeout < 1500*time.Millisecond {
+			warmupTimeout = 1500 * time.Millisecond
+		}
+		if warmupTimeout > maxDuration {
+			warmupTimeout = maxDuration
+		}
+		measureTimeout = time.Duration(delay) * time.Millisecond
+		if measureTimeout < 500*time.Millisecond {
+			measureTimeout = 500 * time.Millisecond
+		}
+	}
+	return warmupTimeout, measureTimeout
+}
+
+// normalizeNSBTraceHost 归一化"IP 探测域名"：接受裸域名或带 scheme 的 URL，返回小写 host。
+// 空/非法（无点号或含非常规字符）返回空串，表示沿用默认 speed.cloudflare.com。
+func normalizeNSBTraceHost(raw string) string {
+	trimmed := strings.TrimSpace(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.Index(trimmed, "://"); idx >= 0 {
+		trimmed = trimmed[idx+3:]
+	}
+	if idx := strings.IndexAny(trimmed, "/?#"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	trimmed = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(trimmed), ".")))
+	if trimmed == "" || !strings.Contains(trimmed, ".") {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' {
+			continue
+		}
+		return ""
+	}
+	return trimmed
+}
+
+// nsbTraceTarget 返回 IP 探测使用的 (traceURL, sniHost)。
+// traceHost 为空时与历史行为一致（speed.cloudflare.com 的 /cdn-cgi/trace）；
+// 设置为节点域名后，探测路径与 vless+ws+tls 节点实际使用的 TLS(SNI)+HTTP 路径一致，
+// 通过的 IP 才是真正能跑该域名节点的优选地址（TCP 握手通过 ≠ 节点可用）。
+func nsbTraceTarget(protocol, traceHost string) (string, string) {
+	host := normalizeNSBTraceHost(traceHost)
+	if host == "" {
+		return protocol + requestURL, "speed.cloudflare.com"
+	}
+	return protocol + host + "/cdn-cgi/trace", host
+}
+
 func buildDomainTraceURL(scheme, domain string, port int, nonce int64) string {
 	authority := domain
 	if (scheme == "https" && port != 443) || (scheme == "http" && port != 80) {
@@ -248,13 +323,20 @@ func buildDomainTraceURL(scheme, domain string, port int, nonce int64) string {
 	return fmt.Sprintf("%s://%s/cdn-cgi/trace?_t=%d", scheme, authority, nonce)
 }
 
-func scanNSBEntryDomain(ctx context.Context, domain string, port int, enableTLS bool, delay int, targetDC string, inputIndex int) (*iptestResult, *nsbFailureRecord) {
+func scanNSBEntryDomain(ctx context.Context, domain string, port int, enableTLS bool, delay int, targetDC string, inputIndex int, traceHost string) (*iptestResult, *nsbFailureRecord) {
 	if port <= 0 || port > 65535 {
 		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: strconv.Itoa(port), phase: "scan", reason: "端口无效", detail: "端口必须为 1-65535"}
 	}
 	scheme := "http"
 	if enableTLS {
 		scheme = "https"
+	}
+	// 节点 SNI 覆盖：DNS/建连仍指向优选域名（address），TLS SNI 与 HTTP Host 改为节点域名，
+	// 与客户端 vless+ws+tls 节点实际路径一致（address=优选域名 + host/SNI=节点域名）。
+	sniHost := normalizeNSBTraceHost(traceHost)
+	hostHeader := ""
+	if sniHost != "" && !strings.EqualFold(sniHost, domain) {
+		hostHeader = sniHost
 	}
 	warmupTimeout := 3 * time.Second
 	if delay > 0 {
@@ -271,7 +353,7 @@ func scanNSBEntryDomain(ctx context.Context, domain string, port int, enableTLS 
 			return dialContextWithTimeout(c, network, addr, warmupTimeout)
 		},
 		TLSHandshakeTimeout: warmupTimeout,
-		TLSClientConfig:     tlsConfigWithRootCAs(domain),
+		TLSClientConfig:     tlsConfigWithRootCAs(sniHost),
 		ForceAttemptHTTP2:   true,
 		MaxIdleConnsPerHost: 1,
 		DisableKeepAlives:   false,
@@ -286,7 +368,7 @@ func scanNSBEntryDomain(ctx context.Context, domain string, port int, enableTLS 
 	}
 	return scanNSBEntryDomainWithClient(ctx, domain, port, scheme, func(nonce int64) string {
 		return buildDomainTraceURL(scheme, domain, port, nonce)
-	}, client, delay, targetDC, inputIndex)
+	}, client, delay, targetDC, inputIndex, hostHeader)
 }
 
 func scanNSBEntryDomainWithClient(
@@ -299,29 +381,16 @@ func scanNSBEntryDomainWithClient(
 	delay int,
 	targetDC string,
 	inputIndex int,
+	hostHeader string,
 ) (*iptestResult, *nsbFailureRecord) {
 	portStr := strconv.Itoa(port)
-	warmupTimeout := 3 * time.Second
-	measureTimeout := 3 * time.Second
-	if delay > 0 {
-		warmupTimeout = time.Duration(delay) * time.Millisecond * 3
-		if warmupTimeout < 1500*time.Millisecond {
-			warmupTimeout = 1500 * time.Millisecond
-		}
-		if warmupTimeout > maxDuration {
-			warmupTimeout = maxDuration
-		}
-		measureTimeout = time.Duration(delay) * time.Millisecond
-		if measureTimeout < 500*time.Millisecond {
-			measureTimeout = 500 * time.Millisecond
-		}
-	}
+	warmupTimeout, measureTimeout := domainTraceTimeouts(delay)
 
 	var trace map[string]string
 	var lastErr error
 	var lastReason string
 	var lastDetail string
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < domainTraceWarmupAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return nil, &nsbFailureRecord{index: inputIndex, ipAddr: domain, port: portStr, phase: "scan", reason: "任务已终止", detail: ctx.Err().Error()}
 		}
@@ -333,6 +402,9 @@ func scanNSBEntryDomainWithClient(
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		req.Header.Set("Cache-Control", "no-cache")
+		if hostHeader != "" {
+			req.Host = hostHeader
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			cancel()
@@ -364,9 +436,13 @@ func scanNSBEntryDomainWithClient(
 			lastDetail = "trace 中未返回 colo 字段"
 			continue
 		}
-		if parsed["h"] != "" && !strings.EqualFold(parsed["h"], domain) {
+		expectedHost := domain
+		if hostHeader != "" {
+			expectedHost = hostHeader
+		}
+		if parsed["h"] != "" && !strings.EqualFold(parsed["h"], expectedHost) {
 			lastReason = "Trace域名不匹配"
-			lastDetail = fmt.Sprintf("h=%s, target=%s", parsed["h"], domain)
+			lastDetail = fmt.Sprintf("h=%s, target=%s", parsed["h"], expectedHost)
 			continue
 		}
 		trace = parsed
@@ -401,6 +477,9 @@ func scanNSBEntryDomainWithClient(
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		req.Header.Set("Cache-Control", "no-cache")
+		if hostHeader != "" {
+			req.Host = hostHeader
+		}
 		started := time.Now()
 		resp, err := client.Do(req)
 		if err != nil {
@@ -468,7 +547,7 @@ func scanNSBEntryDomainWithClient(
 	}, nil
 }
 
-func scanNSBEntry(ctx context.Context, item string, fallbackPort int, enableTLS bool, delay int, targetDC string, inputIndex int) (*iptestResult, *nsbFailureRecord) {
+func scanNSBEntry(ctx context.Context, item string, fallbackPort int, enableTLS bool, delay int, targetDC string, inputIndex int, traceHost string) (*iptestResult, *nsbFailureRecord) {
 	parts := strings.Fields(item)
 	if len(parts) < 1 || len(parts) > 2 {
 		record := &nsbFailureRecord{index: inputIndex, phase: "scan", reason: "格式错误", detail: "需要每行格式为: IP [端口]"}
@@ -537,6 +616,7 @@ func scanNSBEntry(ctx context.Context, item string, fallbackPort int, enableTLS 
 	if enableTLS {
 		protocol = "https://"
 	}
+	traceURL, sniHost := nsbTraceTarget(protocol, traceHost)
 
 	start := time.Now()
 	httpCtx, httpCancel := context.WithTimeout(ctx, maxDuration)
@@ -545,12 +625,12 @@ func scanNSBEntry(ctx context.Context, item string, fallbackPort int, enableTLS 
 		Dial: func(network, addr string) (net.Conn, error) {
 			return conn, nil
 		},
-		TLSClientConfig: tlsConfigWithRootCAs("speed.cloudflare.com"),
+		TLSClientConfig: tlsConfigWithRootCAs(sniHost),
 	}
 	client := http.Client{
 		Transport: wrapDebugTransport("nsb-trace", transport),
 	}
-	req, err := http.NewRequestWithContext(httpCtx, "GET", protocol+requestURL, nil)
+	req, err := http.NewRequestWithContext(httpCtx, "GET", traceURL, nil)
 	if err != nil {
 		closeConn()
 		return nil, &nsbFailureRecord{index: inputIndex, ipAddr: ipAddr, port: portStr, phase: "scan", reason: "构建请求失败", detail: err.Error()}
@@ -935,7 +1015,7 @@ func resolveNSBRowTLS(visitScheme string, fallback bool) bool {
 	}
 }
 
-func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent, outFile string, maxThreads, fallbackPort, speedTest int, speedURL string, enableTLS bool, delay int, resultLimit int, targetDC string, speedMin float64, speedLimit int, compact bool, scanMode string, reallinkHost string) {
+func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent, outFile string, maxThreads, fallbackPort, speedTest int, speedURL string, enableTLS bool, delay int, resultLimit int, targetDC string, speedMin float64, speedLimit int, compact bool, scanMode string, reallinkHost string, traceHost string) {
 	session.sendWSMessage("log", fmt.Sprintf("开始非标优选：%s", fileName))
 
 	if fallbackPort <= 0 {
@@ -1005,6 +1085,9 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 	if domainCount > 0 {
 		session.sendWSMessage("log", fmt.Sprintf("检测到 %d 条优选域名，跳过预解析，固定按 HTTP 探测 /cdn-cgi/trace（TCPing/HTTPing 选项仅对 IP 生效，实时按延迟排序）", domainCount))
 	}
+	if host := normalizeNSBTraceHost(traceHost); host != "" {
+		session.sendWSMessage("log", fmt.Sprintf("节点 SNI/探测域名: %s（IP 与优选域名均按该域名的 TLS(SNI)+HTTP 路径探测，通过的结果可直接作为节点 address）", host))
+	}
 	if duplicateExpanded > 0 {
 		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，去重后共 %d 个目标（已去重 %d 个重复项）", len(targets), len(expandedEntries), duplicateExpanded))
 	} else {
@@ -1046,7 +1129,8 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		}
 	}, func(idx int) int {
 		defer testedCount.Add(1)
-		itemCtx, itemCancel := context.WithTimeout(ctx, 10*time.Second)
+		entry := expandedEntries[idx]
+		itemCtx, itemCancel := context.WithTimeout(ctx, nsbEntryTimeout(entry.isDomain, delay))
 		defer itemCancel()
 
 		select {
@@ -1055,17 +1139,16 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		default:
 		}
 
-		entry := expandedEntries[idx]
 		var res *iptestResult
 		var failure *nsbFailureRecord
 		if entry.isDomain {
-			res, failure = scanNSBEntryDomain(itemCtx, entry.ip, entry.port, enableTLS, delay, targetDC, idx)
+			res, failure = scanNSBEntryDomain(itemCtx, entry.ip, entry.port, enableTLS, delay, targetDC, idx, traceHost)
 		} else {
 			item := fmt.Sprintf("%s %d", entry.ip, entry.port)
 			if scanMode == scanModeHTTPing {
-				res, failure = scanNSBEntryHTTP(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx)
+				res, failure = scanNSBEntryHTTP(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx, traceHost)
 			} else {
-				res, failure = scanNSBEntry(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx)
+				res, failure = scanNSBEntry(itemCtx, item, fallbackPort, enableTLS, delay, targetDC, idx, traceHost)
 			}
 		}
 		if res != nil {

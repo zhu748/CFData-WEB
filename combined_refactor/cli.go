@@ -36,6 +36,7 @@ type cliConfig struct {
 	dc              string
 	file            string
 	sourceURL       string
+	nsbTraceHost    string
 	offURL          string
 	nsbURL          string
 	outFile         string
@@ -109,6 +110,7 @@ type cliFileConfig struct {
 	SpeedMin        float64 `json:"offspeedmin"`
 	File            string  `json:"nsbfile"`
 	SourceURL       string  `json:"nsbsourceurl"`
+	NSBTraceHost    string  `json:"nsbtracehost"`
 	NSBFallbackPort int     `json:"nsbfallbackport"`
 	NSBDC           string  `json:"nsbdc"`
 	Relink          bool    `json:"relink"`
@@ -263,6 +265,7 @@ var (
 		{name: "nsbtls", description: "非标模式是否启用 TLS", defaultValue: "true"},
 		{name: "nsbcompact", description: "非标模式导出精简表格列", defaultValue: "true"},
 		{name: "nsbresultlimit", description: "非标模式延迟测试结果上限；必须为非 0 正整数（CIDR 采样上限 512）", defaultValue: "512"},
+		{name: "nsbtracehost", description: "非标探测域名（节点 SNI）；默认 speed.cloudflare.com，填节点域名则 IP 与优选域名均按节点真实路径探测", defaultValue: ""},
 		{name: "nsbspeedmin", description: "非标模式测速结果阈值，单位 MB/s", defaultValue: "0.1"},
 		{name: "nsbspeedlimit", description: "非标模式测速结果上限；0 表示关闭测速", defaultValue: "5"},
 		{name: "relink", description: "链路复验开关；开启后扫描完成时对结果做真实链路验证，不可用的候选将被剔除", defaultValue: "false"},
@@ -305,6 +308,7 @@ func registerCLIFlags() *cliConfig {
 	flag.BoolVar(&cfg.enableTLS, "nsbtls", true, "非标模式是否启用 TLS")
 	flag.BoolVar(&cfg.compactNSB, "nsbcompact", true, "非标模式导出精简表格列")
 	flag.IntVar(&cfg.resultLimit, "nsbresultlimit", 512, "非标模式延迟测试结果上限；必须为非 0 正整数（CIDR 采样上限 512）")
+	flag.StringVar(&cfg.nsbTraceHost, "nsbtracehost", "", "非标探测域名（节点 SNI）；默认 speed.cloudflare.com。填节点域名后：IP 条目按该 SNI/Host 探测，优选域名条目以优选域名作 address、SNI/Host 用节点域名——均与节点真实路径一致，通过的结果才真正能跑该节点")
 	flag.BoolVar(&cfg.relink, "relink", false, "链路复验开关；开启后非标扫描完成时对结果做真实链路验证（TCP+TLS+HTTP 访问探针），不可用的候选将被剔除")
 	flag.StringVar(&cfg.relinkHost, "relinkhost", "probe.609909.xyz", "链路复验探针域名；默认使用内置公共探针，配合 -relink 开关使用")
 	flag.StringVar(&proxyFlag, "proxy", "", "管理面代理地址，支持 socks5://、socks5h://、http://、https://；下载/版本检查/上传走此代理，扫描测速不受影响；留空走系统环境变量代理")
@@ -517,7 +521,7 @@ func defaultCLIExportConfig() cliExportConfig {
 }
 
 func defaultCLIFileConfig() cliFileConfig {
-	return cliFileConfig{CLI: false, Mode: "official", ScanMode: "tcping", IPType: 4, Threads: 16, NSBThreads: 16, Out: "cfdata-results", SpeedTest: 0, Progress: true, NoColor: false, URL: autoSpeedURLValue, NSBURL: autoSpeedURLValue, DNS: defaultDNSServers, Debug: false, CompactIPv4: false, TestPort: 443, Delay: 500, NSBDelay: 0, DC: "", SpeedLimit: 5, SpeedMin: 0.1, File: "", SourceURL: "", NSBFallbackPort: 0, OutIPType: "all", OutQualified: "all", NSBDC: "", Relink: false, RelinkHost: "probe.609909.xyz", TLS: true, Compact: true, ResultLimit: 512, NSBSpeedMin: 0.1, NSBSpeedLimit: 5, Format: "txt", Fields: "compact", Custom: "", V6Bracket: true, Separator: "-", OutStartRow: 1, OutEndRow: 20, GitHub: false, GHBranch: "main", GHPath: "", GHMessage: "update cfdata results", EdgeTunnel: false, ETMode: "overwrite"}
+	return cliFileConfig{CLI: false, Mode: "official", ScanMode: "tcping", IPType: 4, Threads: 16, NSBThreads: 16, Out: "cfdata-results", SpeedTest: 0, Progress: true, NoColor: false, URL: autoSpeedURLValue, NSBURL: autoSpeedURLValue, DNS: defaultDNSServers, Debug: false, CompactIPv4: false, TestPort: 443, Delay: 500, NSBDelay: 0, DC: "", SpeedLimit: 5, SpeedMin: 0.1, File: "", SourceURL: "", NSBFallbackPort: 0, OutIPType: "all", OutQualified: "all", NSBDC: "", Relink: false, RelinkHost: "probe.609909.xyz", TLS: true, Compact: true, ResultLimit: 512, NSBTraceHost: "", NSBSpeedMin: 0.1, NSBSpeedLimit: 5, Format: "txt", Fields: "compact", Custom: "", V6Bracket: true, Separator: "-", OutStartRow: 1, OutEndRow: 20, GitHub: false, GHBranch: "main", GHPath: "", GHMessage: "update cfdata results", EdgeTunnel: false, ETMode: "overwrite"}
 }
 
 func (c cliFileConfig) Export() cliExportConfig {
@@ -793,6 +797,7 @@ func buildCLIConfigHelp() []cliConfigHelp {
 		{Name: "nsbtls", Description: "非标模式启用 TLS；缺省端口随 TLS 为 443/80", Default: "true", Options: []string{"true", "false"}},
 		{Name: "nsbcompact", Description: "非标模式本地 CSV 是否默认精简字段", Default: "true", Options: []string{"true", "false"}},
 		{Name: "nsbresultlimit", Description: "非标模式延迟测试结果上限；必须为非 0 正整数（CIDR 采样上限 512）", Default: "512"},
+		{Name: "nsbtracehost", Description: "非标探测域名（节点 SNI）；默认 speed.cloudflare.com，填节点域名则 IP 与优选域名均按节点真实路径探测（TCPing/HTTPing 均生效）", Default: ""},
 		{Name: "nsbspeedmin", Description: "非标模式测速结果阈值，单位 MB/s", Default: "0.1"},
 		{Name: "nsbspeedlimit", Description: "非标模式测速结果上限；0 表示关闭测速", Default: "5"},
 		{Name: "relink", Description: "链路复验开关；开启后非标扫描完成时对结果做真实链路验证（TCP+TLS+HTTP 访问探针域），不可用的候选将被剔除", Default: "false", Options: []string{"true", "false"}},
@@ -897,6 +902,7 @@ func applyCLIFileConfig(cfg *cliConfig, fileCfg cliFileConfig, provided map[stri
 	setFloat("offspeedmin", &cfg.speedMin, fileCfg.SpeedMin)
 	setString("nsbfile", &cfg.file, fileCfg.File)
 	setString("nsbsourceurl", &cfg.sourceURL, fileCfg.SourceURL)
+	setString("nsbtracehost", &cfg.nsbTraceHost, fileCfg.NSBTraceHost)
 	if !provided["nsbfallbackport"] && fileCfg.NSBFallbackPort > 0 {
 		cfg.nsbFallbackPort = fileCfg.NSBFallbackPort
 	}
@@ -1286,7 +1292,7 @@ func runNSBCLI(cfg *cliConfig) error {
 				return ""
 			}
 			return cfg.relinkHost
-		}())
+		}(), cfg.nsbTraceHost)
 	}); err != nil {
 		return cliTaskError(err)
 	}

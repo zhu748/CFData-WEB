@@ -71,6 +71,23 @@ CLI 模式（进入交互菜单）：
   - 无 TLS（HTTP 端口）：×1.3
   - 有 TLS（HTTPS 端口）：×4.0
 - **非标优选的域名条目**：不区分 TCPing/HTTPing，固定按 HTTP 探测 `/cdn-cgi/trace`（3 次取最小值）；扫描方式选项仅对 IP/CIDR 条目生效，导出 CSV 的「扫描方式」列对域名行统一标记为 HTTPing。
+- **域名探测的重试与超时**（与 cmliu/CF-Pages-BestCF 的浏览器测速逻辑对齐）：阶段一建连并读取 trace 参数，失败最多重试 3 次（合计 4 次），单次超时 3s；阶段二在同一连接上串行 3 次 GET 取最小值作为延迟。BestCF 默认单次超时为 500ms（可调至 10s），本项目固定 3s，因此弱网下两边"可用域名"数量会有差异：BestCF 超时调得越大、或浏览器走了 QUIC/HTTP3 时，测出的可用域名通常更多。
+- **多域名一起优选（网页「粘贴列表」/ CLI -nsbfile）**：把常用的优选域名/节点域名（每行一个，也支持 IP / IP:端口 / CIDR 混排）一起粘贴进来测：每个域名独立探测并按延迟排序；配合「节点 SNI」可按节点真实路径（优选域名作 address + 节点 SNI）批量测。换网络（如切到联通）后哪些域名还活着、当前哪个最快，重跑一次即可看到，不用在客户端一个个试。
+
+- **节点 SNI/探测域名（-nsbtracehost / 网页「节点 SNI（探测域名）」）**：默认探测走 `speed.cloudflare.com`（SNI/Host）；填入你的节点域名（Worker/Pages/Argo 绑定的自定义域）后，IP 条目按该 SNI/Host 探测，**优选域名条目则以优选域名作 address、SNI/Host 改用节点域名**——两种都与 vless+ws+tls 节点实际路径（address=优选 IP/域名 + host/SNI=节点域名）完全一致，通过的结果才真正能跑该节点，这是"TCPing 通但节点真延迟 -1"的主要解法（TCP 握手通过 ≠ 节点可用，SNI 层可能被单独干扰）。TCPing 与 HTTPing 模式均生效。
+
+### 优选结果用于 vless/argo 节点（真延迟 -1 排查）
+
+优选出的 IP/域名填进节点后客户端"真延迟 -1"但 TCP 测试通，社区验证过的常见原因与解法：
+
+1. **探测路径与节点路径不一致**：把"IP 探测域名"填成节点域名重测（见上），或用 XIU2/CloudflareSpeedTest 的 `-httping -url https://你的域名/…` 方式优选。
+2. **客户端三要素**：address 填优选 IP/域名，**host/SNI 与 path 保持节点域名不变**（只改 address；三处全改成 IP 会导致 TLS 校验失败）。
+3. **端口**：CF HTTPS 仅支持 443/2053/2083/2087/2096/8443（80 系为 80/8080/8880/2052/2082/2086/2095）；非 443 变体建议只加在 IP 上，优选域名在非 443 端口常不通。
+4. **workers.dev 域名**：国内已被 SNI 封锁，务必绑定自定义域名；部分客户端未开 TLS 分片（fragment）时 workers 域的 443 系节点不可用，开启分片后可用。
+5. **移动网络整批超时**：尝试 0-RTT（path 加 `/?ed=2560`）、开启 TLS 分片、加 2053/8443 端口变体、或换用 XHTTP 传输。
+6. **Mux**：vless+ws 节点在客户端开 Mux 会造成真延迟 -1 或连接失败，关闭再试。
+7. **并发过高**：HTTPing 优选本质是网络扫描，并发太大会被运营商/Cloudflare 临时限制，可用 IP 越来越少——降低并发重测。
+8. **真延迟测试 URL 在 CF 上**：若客户端把测试 URL 设为 `cp.cloudflare.com` 等 CF 域名，而节点是 Worker 出口（Worker 无法直连 CF 自家 IP），需配置可用 ProxyIP，否则整批 -1。
 
 ### 官方优选
 
@@ -147,6 +164,7 @@ CLI 可通过 `-offurl`/`-nsburl` 指定：
 ```text
 -nsbfile          本地输入文件
 -nsbsourceurl     网络输入 URL
+-nsbtracehost      非标 IP 探测域名；默认 speed.cloudflare.com，填节点域名则按节点真实 TLS+HTTP 路径探测（优选结果可直接用作该节点地址）
 -nsbfallbackport  非标输入缺省端口；不传时随 TLS 自动使用 443/80
 -nsbtls           非标是否启用 TLS
 -nsbspeedtest     非标测速线程数，0 表示不测速。多 IP 并发影响实际速度，需要准确应设为 1

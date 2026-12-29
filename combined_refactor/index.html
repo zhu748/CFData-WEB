@@ -1804,13 +1804,17 @@
             <div id="nsbControls" class="hidden">
                 <div class="control-title">
                     <span>非标参数</span>
-                    <span style="font-size:12px;color:var(--text-secondary);">支持上传 txt/csv 文件、内置渠道或网络
-                        URL（二选一）；域名直测 /cdn-cgi/trace（跳过预解析，实时按延迟排序），IP/CIDR 自动采样</span>
+                    <span style="font-size:12px;color:var(--text-secondary);">支持上传 txt/csv、粘贴列表、内置渠道或网络
+                        URL（填一种）；域名直测 /cdn-cgi/trace（跳过预解析，实时按延迟排序）；可把多个优选域名一起粘贴进来测，换网络后重跑即可挑当前可用的；IP/CIDR 自动采样</span>
                 </div>
                 <div class="option-item full-width">
                     <span class="label" title="支持 txt/csv 格式">📄 IP 文件</span>
                     <input id="nsbFileInput" type="file" accept=".txt,.csv,text/plain,text/csv"
                         onchange="syncNSBInputMode('file')">
+                </div>
+                <div class="option-item full-width">
+                    <span class="label" title="直接粘贴待优选列表，每行一个：优选域名 / 节点域名 / IP / IP:端口 / CIDR。换网络后把常用优选域名一起粘贴重测，按延迟排序挑当前能用的">📋 粘贴列表</span>
+                    <textarea id="nsbPastedInput" rows="4" placeholder="每行一个：优选域名 / 节点域名 / IP / IP:端口 / CIDR，多个域名一起测&#10;例：&#10;cf.090227.xyz&#10;cloudflare.182682.xyz&#10;104.18.32.213:443" style="width:100%;min-height:84px;resize:vertical;font-family:inherit;font-size:13px;padding:6px 8px;border-radius:8px;border:1px solid var(--border-color);box-sizing:border-box;"></textarea>
                 </div>
                 <div class="option-item full-width">
                     <span class="label" title="选择 edgetunnel 在线优选 IP 库、运营商/API、BestCF 官方域名，或手动输入网络 URL">🌐 网络 URL</span>
@@ -1917,6 +1921,10 @@
                         </select>
                         <input id="nsbScanModeHint" type="text" value="仅对 IP/CIDR 生效；域名固定按 HTTP 探测 /cdn-cgi/trace，不受此选项影响" readonly style="flex:1;min-width:0;">
                     </div>
+                </div>
+                <div class="option-item full-width">
+                    <span class="label" title="节点域名（Worker/Pages/Argo 绑定的自定义域）。填入后：测 IP 时探测用它的 TLS(SNI)+HTTP 路径；测优选域名时优选域名只作 address、SNI/Host 用它——都和 vless+ws+tls 节点实际路径一致，通过的结果可直接作为节点 address（host/SNI 保持节点域名不变）">🌐 节点 SNI（探测域名）</span>
+                    <input id="nsbTraceHost" type="text" value="" placeholder="留空=默认；填节点域名：IP 源按该 SNI 测，域名源=优选域名+节点SNI 按真实路径测">
                 </div>
                 <div class="option-item full-width">
                     <span class="label">🔗 测速网址</span>
@@ -2550,8 +2558,25 @@
         const officialControls = document.getElementById('officialControls');
         const nsbControls = document.getElementById('nsbControls');
         const fileInput = document.getElementById('nsbFileInput');
+        const nsbPastedInput = document.getElementById('nsbPastedInput');
         const nsbSourceUrlInput = document.getElementById('nsbSourceUrl');
         const nsbSourceUrlPresetSelect = document.getElementById('nsbSourceUrlPreset');
+
+        if (nsbPastedInput) {
+            nsbPastedInput.addEventListener('input', () => {
+                const text = nsbPastedInput.value || '';
+                if (text.trim()) {
+                    if (fileInput) fileInput.value = '';
+                    if (nsbSourceUrlInput) nsbSourceUrlInput.value = '';
+                    if (nsbSourceUrlPresetSelect) nsbSourceUrlPresetSelect.value = 'custom';
+                    uploadedFileName = '粘贴列表.txt';
+                    uploadedFileContent = text;
+                } else if (uploadedFileName === '粘贴列表.txt') {
+                    uploadedFileName = '';
+                    uploadedFileContent = '';
+                }
+            });
+        }
 
         document.getElementById('nsbFileInput').addEventListener('change', e => {
             const file = e.target.files[0];
@@ -2562,6 +2587,7 @@
                 return;
             }
             uploadedFileName = file.name || 'upload.txt';
+            if (nsbPastedInput) nsbPastedInput.value = '';
             const reader = new FileReader();
             reader.onload = () => {
                 uploadedFileContent = String(reader.result || '');
@@ -2624,8 +2650,10 @@
             if (preferred === 'file' && hasFile && nsbSourceUrlInput) {
                 nsbSourceUrlInput.value = '';
                 if (nsbSourceUrlPresetSelect) nsbSourceUrlPresetSelect.value = 'custom';
+                if (nsbPastedInput) nsbPastedInput.value = '';
             } else if (preferred === 'url' && hasURL && fileInput) {
                 fileInput.value = '';
+                if (nsbPastedInput) nsbPastedInput.value = '';
                 uploadedFileName = '';
                 uploadedFileContent = '';
             }
@@ -2932,6 +2960,7 @@
                     outFile: val('nsbOutFile'),
                     speedUrl: resolveSpeedTestUrl('nsbSpeedUrl', 'nsbSpeedUrlPreset'),
                     sourceUrl: val('nsbSourceUrl'),
+                    traceHost: val('nsbTraceHost'),
                 },
             };
         }
@@ -2968,6 +2997,7 @@
             if (n.compactView) setValue('nsbCompactView', n.compactView);
             setValue('nsbOutFile', n.outFile);
             setValue('nsbSourceUrl', n.sourceUrl);
+            setValue('nsbTraceHost', n.traceHost);
             syncNSBSourceUrlPreset();
             if (n.relinkPreset !== undefined) {
                 setValue('nsbRelinkPreset', n.relinkPreset);
@@ -5124,7 +5154,7 @@
             const hasFile = !!uploadedFileContent.trim();
             const hasURL = !!sourceURL;
             if (hasFile === hasURL) {
-                showNoticeCard('请选择本地文件或填写网络 URL（二选一）');
+                showNoticeCard('请选择本地文件、粘贴列表或填写网络 URL（只能填一种）');
                 return;
             }
 
@@ -5213,6 +5243,7 @@
                     compact,
                     scanMode: getScanMode(),
                     relinkHost: getNSBRelinkHost(),
+                    traceHost: val('nsbTraceHost'),
                 }
             })) {
                 finishRunningTask('✨ 开始扫描与测试');

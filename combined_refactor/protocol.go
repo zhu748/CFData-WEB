@@ -61,6 +61,7 @@ type startNSBTaskRequest struct {
 	Compact      bool    `json:"compact"`
 	ScanMode     string  `json:"scanMode"`
 	RelinkHost   string  `json:"relinkHost"`
+	TraceHost    string  `json:"traceHost"`
 }
 
 type startNSBReallinkRequest struct {
