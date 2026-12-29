@@ -1263,9 +1263,15 @@ func runNSBCLI(cfg *cliConfig) error {
 			return errors.New("-nsbsourceurl 必须是有效的 http/https 地址或内置渠道标识")
 		}
 		inputName = formatNSBSourceDisplay(resolvedURL, sourceLabel)
-		content, err = getURLContentViaProxy(context.Background(), resolvedURL)
+		var usedURL string
+		content, usedURL, err = getNSBSourceContentViaProxy(context.Background(), resolvedURL, func(nextURL string, prevErr error) {
+			fmt.Fprintf(os.Stderr, "直连/上一源失败（%v），尝试镜像源: %s\n", prevErr, nextURL)
+		})
 		if err != nil {
 			return fmt.Errorf("获取非标网络输入失败: %w", err)
+		}
+		if usedURL != resolvedURL {
+			fmt.Fprintf(os.Stderr, "已通过镜像源获取非标网络输入: %s\n", usedURL)
 		}
 	}
 
@@ -1737,11 +1743,11 @@ func formatCLIResults(rows []cliResultRow, cfg cliExportConfig) (string, error) 
 		var b strings.Builder
 		for _, row := range rows {
 			ipport := row["ipport"]
-			if ip := strings.TrimSpace(row["ip"]); ip != "" {
-				if cfg.V6Bracket && strings.Contains(ip, ":") {
-					ipport = "[" + ip + "]:" + row["port"]
+			if host := nsbPrimaryTargetHost(row["ip"], row["originalInput"]); host != "" {
+				if cfg.V6Bracket && strings.Contains(host, ":") {
+					ipport = "[" + host + "]:" + row["port"]
 				} else {
-					ipport = ip + ":" + row["port"]
+					ipport = host + ":" + row["port"]
 				}
 			} else if ipport == "" {
 				ipport = row["ip"] + ":" + row["port"]
@@ -2051,7 +2057,7 @@ func nsbPayloadRows(headers []string, rows [][]string) []cliResultRow {
 				item[key] = row[idx]
 			}
 		}
-		item["ipport"] = item["ip"] + ":" + item["port"]
+		item["ipport"] = nsbPrimaryTargetHost(item["ip"], item["originalInput"]) + ":" + item["port"]
 		result = append(result, item)
 	}
 	return result

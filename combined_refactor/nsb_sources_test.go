@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/netip"
 	"net/url"
 	"os"
@@ -163,5 +165,110 @@ func TestParseVPS789JSONFormats(t *testing.T) {
 	entries, _, _ = parseNSBInputsWithCIDRLimit(cfIPAPI, 443, 64)
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 deduplicated entries from cfIpApi, got %d (%+v)", len(entries), entries)
+	}
+}
+
+func TestNSBSourceCandidateURLsAndFallback(t *testing.T) {
+	rawURL := "https://raw.githubusercontent.com/cmliu/CF-Pages-BestCF/main/cf_domains.txt"
+	candidates := nsbSourceCandidateURLs(rawURL)
+	if len(candidates) != 4 {
+		t.Fatalf("expected 4 candidates for raw.githubusercontent.com, got %d: %v", len(candidates), candidates)
+	}
+	if candidates[0] != rawURL {
+		t.Fatalf("expected direct URL first, got %s", candidates[0])
+	}
+	if candidates[1] != "https://jsd.onmicrosoft.cn/gh/cmliu/CF-Pages-BestCF@main/cf_domains.txt" {
+		t.Fatalf("unexpected jsd mirror: %s", candidates[1])
+	}
+	if candidates[2] != "https://fastly.jsdelivr.net/gh/cmliu/CF-Pages-BestCF@main/cf_domains.txt" {
+		t.Fatalf("unexpected fastly mirror: %s", candidates[2])
+	}
+	if candidates[3] != "https://gh-proxy.com/"+rawURL {
+		t.Fatalf("unexpected gh-proxy mirror: %s", candidates[3])
+	}
+
+	refsURL := "https://raw.githubusercontent.com/cmliu/CF-Pages-BestCF/refs/heads/main/cf_domains.txt"
+	refCandidates := nsbSourceCandidateURLs(refsURL)
+	if len(refCandidates) != 4 || refCandidates[1] != "https://jsd.onmicrosoft.cn/gh/cmliu/CF-Pages-BestCF@main/cf_domains.txt" {
+		t.Fatalf("unexpected refs/heads candidates: %v", refCandidates)
+	}
+
+	nonGH := "https://bestcf.tools12345.com/vps789/top100.txt"
+	if got := nsbSourceCandidateURLs(nonGH); len(got) != 1 || got[0] != nonGH {
+		t.Fatalf("non-GitHub URL should not add mirrors: %v", got)
+	}
+
+	var attempts []string
+	var fallbacks []string
+	content, used, err := fetchNSBSourceCandidates(context.Background(), candidates, func(_ context.Context, u string) (string, error) {
+		attempts = append(attempts, u)
+		switch u {
+		case candidates[0]:
+			return "", errors.New("connection reset by peer")
+		case candidates[1]:
+			return "<!DOCTYPE html><html>error</html>", nil
+		case candidates[2]:
+			return "skk.moe\n", nil
+		default:
+			return "", errors.New("unexpected")
+		}
+	}, func(nextURL string, _ error) {
+		fallbacks = append(fallbacks, nextURL)
+	})
+	if err != nil {
+		t.Fatalf("expected mirror fallback success, got err: %v", err)
+	}
+	if used != candidates[2] || content != "skk.moe\n" {
+		t.Fatalf("unexpected result: used=%s content=%q", used, content)
+	}
+	if len(attempts) != 3 || len(fallbacks) != 2 {
+		t.Fatalf("unexpected attempt/fallback counts: attempts=%v fallbacks=%v", attempts, fallbacks)
+	}
+}
+
+func TestNSBDomainPrimaryTargetAndCLIExport(t *testing.T) {
+	cases := []struct {
+		ip       string
+		origin   string
+		isDomain bool
+		wantHost string
+	}{
+		{"104.16.132.229", "skk.moe", true, "skk.moe"},
+		{"172.64.154.204", "test.cloudflare.182682.xyz", true, "test.cloudflare.182682.xyz"},
+		{"104.16.0.12", "104.16.0.0/24", false, "104.16.0.12"},
+		{"2606:4700::1", "2606:4700::/48", false, "2606:4700::1"},
+		{"2606:4700::1", "2606:4700::1", false, "2606:4700::1"},
+		{"1.1.1.1", "-", false, "1.1.1.1"},
+		{"1.1.1.1", "", false, "1.1.1.1"},
+	}
+	for _, tc := range cases {
+		if got := isDomainNSBOriginalInput(tc.origin); got != tc.isDomain {
+			t.Fatalf("isDomainNSBOriginalInput(%q) = %v, want %v", tc.origin, got, tc.isDomain)
+		}
+		if got := nsbPrimaryTargetHost(tc.ip, tc.origin); got != tc.wantHost {
+			t.Fatalf("nsbPrimaryTargetHost(%q, %q) = %q, want %q", tc.ip, tc.origin, got, tc.wantHost)
+		}
+	}
+
+	rows := nsbPayloadRows(
+		[]string{"IP地址", "端口号", "原始输入", "数据中心", "源IP位置"},
+		[][]string{
+			{"104.16.132.229", "443", "skk.moe", "HKG", "CN"},
+			{"104.16.0.12", "443", "104.16.0.0/24", "SJC", "US"},
+		},
+	)
+	if rows[0]["ipport"] != "skk.moe:443" {
+		t.Fatalf("expected domain ipport, got %q", rows[0]["ipport"])
+	}
+	if rows[1]["ipport"] != "104.16.0.12:443" {
+		t.Fatalf("expected IP ipport for CIDR, got %q", rows[1]["ipport"])
+	}
+	txt, err := formatCLIResults(rows, cliExportConfig{Format: "txt", Fields: "ipport,dc,loc", Separator: "-", V6Bracket: true})
+	if err != nil {
+		t.Fatalf("formatCLIResults error: %v", err)
+	}
+	wantTXT := "skk.moe:443#HKG-CN\n104.16.0.12:443#SJC-US\n"
+	if txt != wantTXT {
+		t.Fatalf("unexpected CLI TXT output:\ngot:\n%s\nwant:\n%s", txt, wantTXT)
 	}
 }

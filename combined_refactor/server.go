@@ -285,13 +285,18 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				if hasSourceURL {
 					display := formatNSBSourceDisplay(params.SourceURL, sourceLabel)
 					session.sendWSMessage("log", "正在获取非标网络输入: "+display)
-					content, err := getURLContentViaProxy(ctx, params.SourceURL)
+					content, usedURL, err := getNSBSourceContentViaProxy(ctx, params.SourceURL, func(nextURL string, prevErr error) {
+						session.sendWSMessage("log", fmt.Sprintf("直连/上一源失败（%v），尝试镜像源: %s", prevErr, nextURL))
+					})
 					if err != nil {
 						if ctx.Err() != nil {
 							return
 						}
 						session.sendWSMessage("error", "获取非标网络输入失败: "+err.Error())
 						return
+					}
+					if usedURL != params.SourceURL {
+						session.sendWSMessage("log", "已通过镜像源获取非标网络输入: "+usedURL)
 					}
 					fileName = display
 					fileContent = content

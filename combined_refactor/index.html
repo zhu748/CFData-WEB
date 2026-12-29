@@ -1295,7 +1295,19 @@
         .ip-cell {
             display: inline-flex;
             align-items: center;
+            flex-wrap: wrap;
             gap: 6px;
+        }
+
+        .ip-cell .ip-resolved-sub {
+            font-size: 11px;
+            color: var(--text-secondary);
+            border-bottom-color: transparent;
+        }
+
+        .ip-cell .ip-resolved-sub:hover {
+            color: var(--primary-color);
+            border-bottom-color: var(--primary-color);
         }
 
         .ip-detail-link {
@@ -4138,19 +4150,36 @@
             return String(v ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         }
 
+        function isDomainSource(value) {
+            const text = String(value ?? '').trim();
+            if (!text || text.includes('/') || text.includes(':')) return false;
+            return /[a-zA-Z]/.test(text);
+        }
+
+        function getNSBPrimaryTarget(ip, originalInput) {
+            const rawIP = String(ip ?? '').trim();
+            const rawOrigin = String(originalInput ?? '').trim();
+            if (isDomainSource(rawOrigin) && rawOrigin !== rawIP) {
+                return { primary: rawOrigin, isDomain: true, resolvedIP: rawIP };
+            }
+            return { primary: rawIP, isDomain: false, resolvedIP: rawIP };
+        }
+
         function renderIPCell(ip, originalInput) {
             const rawIP = String(ip ?? '');
             const safeIP = escapeHTML(rawIP);
             const jsIP = escapeJSString(rawIP);
             const hrefIP = encodeURIComponent(rawIP);
+            const target = getNSBPrimaryTarget(rawIP, originalInput);
+            if (target.isDomain) {
+                const safeDomain = escapeHTML(target.primary);
+                const jsDomain = escapeJSString(target.primary);
+                return `<span class="ip-cell"><span class="copy-ip" title="点击复制域名" onclick="copyToClipboard('${jsDomain}', event)">${safeDomain}</span><span class="copy-ip ip-resolved-sub" title="点击复制解析IP: ${safeIP}" onclick="copyToClipboard('${jsIP}', event)">(${safeIP})</span><a class="ip-detail-link" href="https://ippure.com/?ip=${hrefIP}" target="_blank" rel="noopener noreferrer" title="前往 ippure.com 查看解析 IP (${safeIP}) 详情" onclick="event.stopPropagation()">ⓘ</a></span>`;
+            }
             let domainIcon = '';
-            if (originalInput && originalInput !== rawIP) {
+            if (originalInput && originalInput !== rawIP && originalInput.includes('/')) {
                 const safeSource = escapeHTML(originalInput);
-                if (originalInput.includes('/')) {
-                    domainIcon = `<span class="ip-detail-link" title="来源网段: ${safeSource}" onclick="event.stopPropagation()" style="cursor:default;">ⓒ</span>`;
-                } else if (!originalInput.includes(':') && /[a-zA-Z]/.test(originalInput)) {
-                    domainIcon = `<span class="ip-detail-link" title="来源域名: ${safeSource}" onclick="event.stopPropagation()" style="cursor:default;">ⓗ</span>`;
-                }
+                domainIcon = `<span class="ip-detail-link" title="来源网段: ${safeSource}" onclick="event.stopPropagation()" style="cursor:default;">ⓒ</span>`;
             }
             return `<span class="ip-cell"><span class="copy-ip" onclick="copyToClipboard('${jsIP}', event)">${safeIP}</span>${domainIcon}<a class="ip-detail-link" href="https://ippure.com/?ip=${hrefIP}" target="_blank" rel="noopener noreferrer" title="前往 ippure.com 查看 IP 详情" onclick="event.stopPropagation()">ⓘ</a></span>`;
         }
@@ -5968,7 +5997,8 @@
             if (!rows.length) return '暂无预览';
             const fields = copyFieldOrder.length ? copyFieldOrder : getDefaultResultFieldOrderFor(copyModalMode, 'txt');
             const first = rows[0];
-            const ipport = first.ip ? formatIPPort(first.ip, first.port, useIPv6BracketsFor('copy')) : (first.ipport || `${first.ip || ''}:${first.port || ''}`);
+            const host = first.targetHost || first.ip || '';
+            const ipport = host ? formatIPPort(host, first.port, useIPv6BracketsFor('copy')) : (first.ipport || `${first.ip || ''}:${first.port || ''}`);
             const extras = fields.filter((key) => key !== 'ipport').map((key) => first[key]).filter((value) => String(value ?? '').trim() !== '');
             const separator = getTextSeparator('copy');
             return extras.length ? `${ipport}#${extras.join(separator)}` : ipport;
@@ -6069,7 +6099,9 @@
                 });
                 obj.ip = obj.ip || (ipIndex >= 0 ? row[ipIndex] : '') || '';
                 obj.port = obj.port || (portIndex >= 0 ? row[portIndex] : '') || '';
-                obj.ipport = `${obj.ip}:${obj.port}`;
+                const target = getNSBPrimaryTarget(obj.ip, obj.originalInput);
+                obj.targetHost = target.primary;
+                obj.ipport = `${target.primary}:${obj.port}`;
                 return obj;
             });
         }
@@ -6113,7 +6145,8 @@
             if (!rows.length) throw new Error('暂无可操作结果');
             if (format === 'txt') {
                 return rows.map((r) => {
-                    const ipport = r.ip ? formatIPPort(r.ip, r.port, useBrackets) : (r.ipport || `${r.ip || ''}:${r.port || ''}`);
+                    const host = r.targetHost || r.ip || '';
+                    const ipport = host ? formatIPPort(host, r.port, useBrackets) : (r.ipport || `${r.ip || ''}:${r.port || ''}`);
                     const extras = fields.filter((k) => k !== 'ipport').map((k) => r[k]).filter((v) => String(v ?? '').trim() !== '');
                     return extras.length ? `${ipport}#${extras.join(textSeparator)}` : ipport;
                 }).join('\n') + '\n';
@@ -6162,7 +6195,8 @@
             const fields = resultFieldOrder.length ? resultFieldOrder : getDefaultResultFieldOrder(format);
             const first = rows[0];
             if (format === 'txt') {
-                const ipport = first.ip ? formatIPPort(first.ip, first.port, useIPv6BracketsFor('result')) : (first.ipport || `${first.ip || ''}:${first.port || ''}`);
+                const host = first.targetHost || first.ip || '';
+                const ipport = host ? formatIPPort(host, first.port, useIPv6BracketsFor('result')) : (first.ipport || `${first.ip || ''}:${first.port || ''}`);
                 const extras = fields.filter((k) => k !== 'ipport').map((k) => first[k]).filter((v) => String(v ?? '').trim() !== '');
                 return extras.length ? `${ipport}#${extras.join(getTextSeparator('result'))}` : ipport;
             }

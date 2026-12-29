@@ -1,6 +1,12 @@
 package main
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+)
 
 type nsbSourcePreset struct {
 	Key   string `json:"key"`
@@ -9,7 +15,7 @@ type nsbSourcePreset struct {
 	URL   string `json:"url"`
 }
 
-// nsbSourcePresets 汇总 edgetunnel 在线优选 IP 库渠道、运营商 CIDR/API 与 CF-Pages-BestCF 优选域名。
+// nsbSourcePresets 汇总 edgetunnel 在线优选 IP 库渠道、运营商 CIDR/API、CF-Pages-BestCF 优选域名与 VPS789 实时源。
 var nsbSourcePresets = []nsbSourcePreset{
 	// edgetunnel (edt-pages/admin/index.html IP_LIBRARIES)
 	{
@@ -107,6 +113,8 @@ var nsbSourcePresets = []nsbSourcePreset{
 	},
 }
 
+const nsbSourceAttemptTimeout = 10 * time.Second
+
 func resolveNSBSourceURL(raw string) (string, string) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -125,4 +133,106 @@ func formatNSBSourceDisplay(rawURL, label string) string {
 		return label + " (" + rawURL + ")"
 	}
 	return rawURL
+}
+
+func nsbSourceCandidateURLs(rawURL string) []string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil
+	}
+	candidates := []string{trimmed}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(parsed.Hostname(), "raw.githubusercontent.com") {
+		return candidates
+	}
+	parts := strings.Split(strings.TrimPrefix(parsed.Path, "/"), "/")
+	if len(parts) < 4 {
+		return candidates
+	}
+	owner, repo := parts[0], parts[1]
+	ref, filePath := parts[2], strings.Join(parts[3:], "/")
+	if parts[2] == "refs" && len(parts) >= 6 && (parts[3] == "heads" || parts[3] == "tags") {
+		ref = parts[4]
+		filePath = strings.Join(parts[5:], "/")
+	}
+	if owner == "" || repo == "" || ref == "" || filePath == "" {
+		return candidates
+	}
+	candidates = append(candidates,
+		fmt.Sprintf("https://jsd.onmicrosoft.cn/gh/%s/%s@%s/%s", owner, repo, ref, filePath),
+		fmt.Sprintf("https://fastly.jsdelivr.net/gh/%s/%s@%s/%s", owner, repo, ref, filePath),
+		"https://gh-proxy.com/"+trimmed,
+	)
+	return candidates
+}
+
+func isLikelyHTMLBody(content string) bool {
+	head := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(content, "\ufeff")))
+	return strings.HasPrefix(head, "<!doctype html") || strings.HasPrefix(head, "<html")
+}
+
+func fetchNSBSourceCandidates(
+	ctx context.Context,
+	candidates []string,
+	fetch func(context.Context, string) (string, error),
+	onFallback func(nextURL string, prevErr error),
+) (string, string, error) {
+	if len(candidates) == 0 {
+		return "", "", fmt.Errorf("未提供有效的网络输入地址")
+	}
+	var lastErr error
+	for idx, candidate := range candidates {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if idx > 0 && onFallback != nil {
+			onFallback(candidate, lastErr)
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, nsbSourceAttemptTimeout)
+		content, err := fetch(attemptCtx, candidate)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(candidates) > 1 && (strings.TrimSpace(content) == "" || isLikelyHTMLBody(content)) {
+			lastErr = fmt.Errorf("返回内容为空或疑似错误页 (%s)", candidate)
+			continue
+		}
+		return content, candidate, nil
+	}
+	if len(candidates) > 1 {
+		return "", "", fmt.Errorf("主源及 %d 个镜像源均获取失败，最后错误: %w", len(candidates)-1, lastErr)
+	}
+	return "", "", lastErr
+}
+
+func getNSBSourceContentViaProxy(
+	ctx context.Context,
+	targetURL string,
+	onFallback func(nextURL string, prevErr error),
+) (string, string, error) {
+	return fetchNSBSourceCandidates(ctx, nsbSourceCandidateURLs(targetURL), getURLContentViaProxy, onFallback)
+}
+
+func isDomainNSBOriginalInput(value string) bool {
+	s := strings.TrimSpace(value)
+	if s == "" || strings.Contains(s, "/") || strings.Contains(s, ":") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+func nsbPrimaryTargetHost(ip, originalInput string) string {
+	origin := strings.TrimSpace(originalInput)
+	if isDomainNSBOriginalInput(origin) {
+		return origin
+	}
+	return strings.TrimSpace(ip)
 }
