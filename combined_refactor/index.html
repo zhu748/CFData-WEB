@@ -5243,7 +5243,7 @@
                     compact,
                     scanMode: getScanMode(),
                     relinkHost: getNSBRelinkHost(),
-                    traceHost: val('nsbTraceHost'),
+                    traceHost: (document.getElementById('nsbTraceHost')?.value || '').trim(),
                 }
             })) {
                 finishRunningTask('✨ 开始扫描与测试');
