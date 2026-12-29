@@ -92,7 +92,7 @@ var nsbSourcePresets = []nsbSourcePreset{
 		Label: "BestCF官方域名",
 		URL:   "https://raw.githubusercontent.com/cmliu/CF-Pages-BestCF/main/cf_domains.txt",
 	},
-	// VPS789 官方公开接口与实时镜像
+	// VPS789 官方公开接口与第三方镜像快照
 	{
 		Key:   "vps789-top20",
 		Group: "VPS789 实时优选",
@@ -102,7 +102,7 @@ var nsbSourcePresets = []nsbSourcePreset{
 	{
 		Key:   "vps789-top100",
 		Group: "VPS789 实时优选",
-		Label: "VPS789域名TOP100",
+		Label: "VPS789域名TOP100(第三方镜像)",
 		URL:   "https://bestcf.tools12345.com/vps789/top100.txt",
 	},
 	{
@@ -110,6 +110,31 @@ var nsbSourcePresets = []nsbSourcePreset{
 		Group: "VPS789 实时优选",
 		Label: "VPS789官方三网IP",
 		URL:   "https://vps789.com/openApi/cfIpApi",
+	},
+	// VPS789 网页实时列表：与 https://vps789.com/cfip/ 页面展示完全一致（按 cfCnamescore 降序，实时变化）
+	{
+		Key:   "vps789-web-top20",
+		Group: "VPS789 实时优选",
+		Label: "VPS789网页域名TOP20",
+		URL:   vps789CFMonitorPresetURL("domain", 20),
+	},
+	{
+		Key:   "vps789-web-top100",
+		Group: "VPS789 实时优选",
+		Label: "VPS789网页域名TOP100",
+		URL:   vps789CFMonitorPresetURL("domain", 100),
+	},
+	{
+		Key:   "vps789-web-all",
+		Group: "VPS789 实时优选",
+		Label: "VPS789网页域名全部",
+		URL:   vps789CFMonitorPresetURL("domain", 0),
+	},
+	{
+		Key:   "vps789-web-ip-top100",
+		Group: "VPS789 实时优选",
+		Label: "VPS789网页IP TOP100",
+		URL:   vps789CFMonitorPresetURL("ip", 100),
 	},
 }
 
@@ -212,6 +237,11 @@ func getNSBSourceContentViaProxy(
 	targetURL string,
 	onFallback func(nextURL string, prevErr error),
 ) (string, string, error) {
+	// VPS789 网页实时列表为加密 POST 接口，无明文镜像可回退，单独处理
+	if query, ok := parseVPS789CFMonitorURL(targetURL); ok {
+		content, err := fetchVPS789CFMonitorContent(ctx, query)
+		return content, targetURL, err
+	}
 	return fetchNSBSourceCandidates(ctx, nsbSourceCandidateURLs(targetURL), getURLContentViaProxy, onFallback)
 }
 

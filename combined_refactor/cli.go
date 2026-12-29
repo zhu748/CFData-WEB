@@ -253,7 +253,7 @@ var (
 	}
 	cliNSBFlags = []cliFlagInfo{
 		{name: "nsbfile", description: "非标模式输入文件路径", defaultValue: ""},
-		{name: "nsbsourceurl", description: "非标模式网络输入 URL 或内置渠道标识（et-cf-v4/et-cm-v4/et-cmcc-v4/et-cu-v4/et-ct-v4/et-api/bestcf-domains 等）", defaultValue: ""},
+		{name: "nsbsourceurl", description: "非标模式网络输入 URL 或内置渠道标识（et-cf-v4/et-cm-v4/et-cmcc-v4/et-cu-v4/et-ct-v4/et-api/bestcf-domains/vps789-web-top100 等）", defaultValue: ""},
 		{name: "nsbthreads", description: "非标模式扫描并发数（上限 512）", defaultValue: "16"},
 		{name: "nsbdelay", description: "非标模式延迟阈值（毫秒）；0 表示不筛延迟", defaultValue: "0"},
 		{name: "nsbfallbackport", description: "非标输入缺省端口；不填时随 TLS 自动使用 443/80", defaultValue: "0"},
@@ -290,7 +290,7 @@ func registerCLIFlags() *cliConfig {
 	flag.IntVar(&cfg.nsbDelay, "nsbdelay", 0, "非标延迟阈值（毫秒）；0 表示不筛延迟")
 	flag.StringVar(&cfg.dc, "offdc", "", "官方模式指定数据中心，不填则自动选择最低延迟数据中心")
 	flag.StringVar(&cfg.file, "nsbfile", "", "非标模式输入文件路径")
-	flag.StringVar(&cfg.sourceURL, "nsbsourceurl", "", "非标模式网络输入 URL 或内置渠道标识（如 et-cf-v4、et-cmcc-v4、bestcf-domains）")
+	flag.StringVar(&cfg.sourceURL, "nsbsourceurl", "", "非标模式网络输入 URL 或内置渠道标识（如 et-cf-v4、et-cmcc-v4、bestcf-domains、vps789-web-top100）")
 	flag.IntVar(&cfg.nsbFallbackPort, "nsbfallbackport", 0, "非标输入缺省端口；不填时随 TLS 自动使用 443/80")
 	flag.StringVar(&cfg.outIPType, "outiptype", "all", "导出/上传 IP 类型筛选：all、ipv4 或 ipv6")
 	flag.StringVar(&cfg.outQualified, "outqualified", "all", "导出/上传合格结果筛选：all、qualified 或 unqualified")
@@ -787,7 +787,7 @@ func buildCLIConfigHelp() []cliConfigHelp {
 		{Name: "offspeedlimit", Description: "官方模式测速达标结果上限；0 表示关闭官方测速", Default: "5"},
 		{Name: "offspeedmin", Description: "官方模式测速达标下限，单位 MB/s", Default: "0.1"},
 		{Name: "nsbfile", Description: "非标模式输入文件路径", Default: ""},
-		{Name: "nsbsourceurl", Description: "非标模式网络输入 URL 或内置渠道标识（如 et-cf-v4、et-cmcc-v4、bestcf-domains）", Default: ""},
+		{Name: "nsbsourceurl", Description: "非标模式网络输入 URL 或内置渠道标识（如 et-cf-v4、et-cmcc-v4、bestcf-domains、vps789-web-top100）", Default: ""},
 		{Name: "nsbfallbackport", Description: "非标输入缺省端口；不填时随 TLS 自动使用 443/80；显式设置时必须为 1-65535", Default: "自动"},
 		{Name: "nsbdc", Description: "非标模式指定结果数据中心；留空不限制", Default: ""},
 		{Name: "nsbtls", Description: "非标模式启用 TLS；缺省端口随 TLS 为 443/80", Default: "true", Options: []string{"true", "false"}},
