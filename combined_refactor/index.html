@@ -1734,8 +1734,8 @@
                     </select>
                 </div>
                 <div class="option-item">
-                    <span class="label" title="同时扫描的线程数">🚀 并发数量</span>
-                    <input id="officialThreads" type="number" value="100" placeholder="默认 100">
+                    <span class="label" title="同时扫描的线程数（默认 16，上限 512）">🚀 并发数量</span>
+                    <input id="officialThreads" type="number" min="1" max="512" value="16" placeholder="默认 16 (上限 512)">
                 </div>
                 <div class="option-item">
                     <span class="label" title="超过此值的连接将被过滤，单位毫秒">⏱️ 扫描合格延迟</span>
@@ -1852,16 +1852,16 @@
                     <input id="nsbFallbackPort" type="number" value="443" placeholder="关闭 TLS 默认 80，开启 TLS 默认 443">
                 </div>
                 <div class="option-item">
-                    <span class="label" title="同时扫描的线程数">🚀 并发数量</span>
-                    <input id="nsbThreads" type="number" value="100" placeholder="默认 100">
+                    <span class="label" title="同时扫描的线程数（默认 16，上限 512）">🚀 并发数量</span>
+                    <input id="nsbThreads" type="number" min="1" max="512" value="16" placeholder="默认 16 (上限 512)">
                 </div>
                 <div class="option-item">
                     <span class="label" title="超过此值的连接将被过滤，单位毫秒">⏱️ 扫描合格延迟</span>
                     <input id="nsbDelay" type="number" value="0" placeholder="默认 0ms">
                 </div>
                 <div class="option-item">
-                    <span class="label" title="延迟测试通过的结果数量上限">🎯 扫描合格数量</span>
-                    <input id="nsbResultLimit" type="number" value="1000" placeholder="非 0 正整数">
+                    <span class="label" title="延迟测试通过的结果数量上限（CIDR 网段随机采样上限 512）">🎯 扫描合格数量</span>
+                    <input id="nsbResultLimit" type="number" min="1" value="512" placeholder="默认 512，CIDR 采样上限 512">
                 </div>
                 <div class="option-item">
                     <span class="label" title="测速达标下限，单位 MB/s">📉 测试合格速度</span>
@@ -1931,7 +1931,7 @@
                     </div>
                 </div>
                 <div class="option-item full-width">
-                    <span class="label" title="扫描完成后对结果做真实链路验证（TCP+TLS+HTTP），不可用的候选将被剔除；默认关闭，开启自动测速时自动跟随执行">🔬 链路复验</span>
+                    <span class="label" title="扫描完成后对结果做真实链路验证（TCP+TLS+HTTP），不可用的候选将被剔除；默认关闭，仅在手动选择探针或点击右侧按钮时执行">🔬 链路复验</span>
                     <div class="field-with-action">
                         <select id="nsbRelinkPreset" class="speed-url-select" onchange="applyRelinkPreset()">
                             <option value="off" selected>关闭</option>
@@ -2731,7 +2731,7 @@
             if (speedEnabled) {
                 speedTestInput.disabled = false;
                 if (String(speedTestInput.value).trim() === '0') {
-                    speedTestInput.value = '5';
+                    speedTestInput.value = '1';
                 }
                 updateNSBSpeedButtons();
                 return;
@@ -3988,11 +3988,10 @@
             if (preset) preset.value = 'default';
         }
 
-        function getNSBRelinkHost(followAutoSpeed = false) {
+        function getNSBRelinkHost() {
             const preset = document.getElementById('nsbRelinkPreset');
             const input = document.getElementById('nsbRelinkHost');
             if (preset && preset.value === 'off') {
-                if (followAutoSpeed) return NSB_RELINK_DEFAULT_HOST;
                 return '';
             }
             if (preset && preset.value === 'custom') {
@@ -4901,12 +4900,25 @@
             runningTaskLabel = continued ? '非标继续测速' : '非标一键测速';
             runningTaskMode = 'nsb';
             runningTaskTab = 'scan';
-            if (!continued) {
-                rows.forEach((row) => { row.speed = ''; });
-            }
             setNSBTableQualifiedFilter('all');
             nsbTableLatencyFilter = 0;
             nsbTableLossFilter = 100;
+            if (!continued) {
+                rows.forEach((row) => { row.speed = ''; });
+                if (nsbRows.length) {
+                    const normHeaders = (nsbHeaders.length ? nsbHeaders : NSB_LIVE_HEADERS).map(normalizeNSBHeader);
+                    const speedIdx = normHeaders.indexOf('下载速度');
+                    if (speedIdx >= 0) {
+                        nsbRows.forEach((r) => {
+                            if (speedIdx < r.length) r[speedIdx] = '-';
+                        });
+                    }
+                    renderScanRowsCSV(nsbHeaders, nsbRows);
+                } else if (nsbLiveRows.length) {
+                    nsbLiveRows.forEach((r) => { r.speed = ''; });
+                    renderAllNSBLiveRows();
+                }
+            }
             setStartLoading(getRunningButtonText());
             resetProgress();
             progressBox.style.display = 'block';
@@ -5017,7 +5029,7 @@
 
         function startOfficialTask() {
             const ipType = parseInt(document.getElementById('officialIpType').value);
-            const threads = parseInt(document.getElementById('officialThreads').value) || 100;
+            const threads = Math.min(512, Math.max(1, parseInt(document.getElementById('officialThreads').value) || 16));
             const port = parseInt(document.getElementById('officialTestPort').value) || 443;
             const delay = parseInt(document.getElementById('officialDelay').value) || 0;
             const officialSpeedConfig = syncOfficialSpeedConfigState();
@@ -5103,7 +5115,7 @@
                 return;
             }
 
-            const maxThreads = parseInt(document.getElementById('nsbThreads').value) || 100;
+            const maxThreads = Math.min(512, Math.max(1, parseInt(document.getElementById('nsbThreads').value) || 16));
             const fallbackPort = parseInt(document.getElementById('nsbFallbackPort').value) || 0;
             const speedEnabled = String(document.getElementById('nsbEnableSpeed').value || 'off').toLowerCase() === 'on';
             const speedTestInput = parseInt(document.getElementById('nsbSpeedTest').value) || 0;
@@ -5187,7 +5199,7 @@
                     speedLimit,
                     compact,
                     scanMode: getScanMode(),
-                    relinkHost: getNSBRelinkHost(speedTest > 0),
+                    relinkHost: getNSBRelinkHost(),
                 }
             })) {
                 finishRunningTask('✨ 开始扫描与测试');
@@ -6640,7 +6652,11 @@
                     nsbContinueSpeedUnlocked = true;
                     finishRunningTask('✨ 开始扫描与测试');
                     updateNSBSpeedButtons();
-                    if (nsbSpeedEnabledForResults) setNSBTableQualifiedFilter('qualified');
+                    if (nsbSpeedEnabledForResults) {
+                        setNSBTableQualifiedFilter('qualified');
+                        const totalQ = msg.data?.totalQualified ?? msg.data?.qualified ?? 0;
+                        log(`已自动筛选显示合格结果 ${totalQ} 条，可在「筛选排序」中切回「全部」查看未达标项`);
+                    }
                     updateProgress(msg.data?.qualified || 0, msg.data?.limit || 1, '测速完成');
                     autoUploadNSBResults();
                     break;
@@ -6667,7 +6683,11 @@
                     nsbLiveRowElements = {};
                     nsbContinueSpeedUnlocked = nsbSpeedEnabledForResults;
                     if (nsbSpeedEnabledForResults) {
-                        setNSBTableQualifiedFilter((msg.data.qualifiedCount || 0) > 0 ? 'qualified' : 'all');
+                        const qCount = msg.data.qualifiedCount || 0;
+                        setNSBTableQualifiedFilter(qCount > 0 ? 'qualified' : 'all');
+                        if (qCount > 0 && nsbRows.length > qCount) {
+                            log(`已自动筛选显示合格结果 ${qCount} / ${nsbRows.length} 条，可在「筛选排序」中切回「全部」查看未达标项`);
+                        }
                     }
                     renderScanRowsCSV(nsbHeaders, nsbRows);
                     const nsbStatus = msg.data.status || 'complete';

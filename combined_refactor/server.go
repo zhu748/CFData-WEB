@@ -130,9 +130,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				session.sendWSMessage("error", "start_task 参数解析失败")
 				return
 			}
-			if params.Threads <= 0 {
-				params.Threads = 100
-			}
+			params.Threads = clampScanThreads(params.Threads)
 			if params.Port <= 0 {
 				params.Port = 443
 			}
@@ -236,9 +234,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 				session.sendWSMessage("error", "start_nsb_task 参数解析失败")
 				return
 			}
-			if params.MaxThreads <= 0 {
-				params.MaxThreads = speedTestWorkers
-			}
+			params.MaxThreads = clampScanThreads(params.MaxThreads)
 			if params.SpeedTest < 0 {
 				params.SpeedTest = 0
 			}

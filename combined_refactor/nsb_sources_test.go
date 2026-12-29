@@ -335,3 +335,59 @@ func TestBuildDomainTraceURLAndDirectProbe(t *testing.T) {
 		t.Fatalf("expected Trace域名不匹配 failure, got %+v", mismatchFail)
 	}
 }
+
+func TestScanLimitsAndRelinkOffSyncedWithHTML(t *testing.T) {
+	if got := clampScanThreads(0); got != 16 {
+		t.Fatalf("clampScanThreads(0) = %d, want 16", got)
+	}
+	if got := clampScanThreads(-5); got != 16 {
+		t.Fatalf("clampScanThreads(-5) = %d, want 16", got)
+	}
+	if got := clampScanThreads(16); got != 16 {
+		t.Fatalf("clampScanThreads(16) = %d, want 16", got)
+	}
+	if got := clampScanThreads(512); got != 512 {
+		t.Fatalf("clampScanThreads(512) = %d, want 512", got)
+	}
+	if got := clampScanThreads(3000); got != 512 {
+		t.Fatalf("clampScanThreads(3000) = %d, want 512", got)
+	}
+
+	if got := calcNSBCIDRSampleLimit(100); got != 300 {
+		t.Fatalf("calcNSBCIDRSampleLimit(100) = %d, want 300", got)
+	}
+	if got := calcNSBCIDRSampleLimit(512); got != 512 {
+		t.Fatalf("calcNSBCIDRSampleLimit(512) = %d, want 512", got)
+	}
+	if got := calcNSBCIDRSampleLimit(1000); got != 512 {
+		t.Fatalf("calcNSBCIDRSampleLimit(1000) = %d, want 512", got)
+	}
+	if got := calcNSBCIDRSampleLimit(0); got != 512 {
+		t.Fatalf("calcNSBCIDRSampleLimit(0) = %d, want 512", got)
+	}
+
+	htmlBytes, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	html := string(htmlBytes)
+	for _, want := range []string{
+		`id="officialThreads" type="number" min="1" max="512" value="16"`,
+		`id="nsbThreads" type="number" min="1" max="512" value="16"`,
+		`id="nsbResultLimit" type="number" min="1" value="512"`,
+		`relinkHost: getNSBRelinkHost(),`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing expected snippet: %s", want)
+		}
+	}
+	if strings.Contains(html, "if (followAutoSpeed) return NSB_RELINK_DEFAULT_HOST;") {
+		t.Fatal("index.html must not force NSB_RELINK_DEFAULT_HOST when reallink is off")
+	}
+	if !strings.Contains(html, "speedTestInput.value = '1';") {
+		t.Fatal("index.html should default auto speed concurrency to 1")
+	}
+	if !resolveNSBRowTLS("https", false) || resolveNSBRowTLS("http", true) || !resolveNSBRowTLS("", true) || resolveNSBRowTLS("", false) {
+		t.Fatal("resolveNSBRowTLS returned unexpected results")
+	}
+}

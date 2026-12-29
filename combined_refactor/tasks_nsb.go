@@ -772,13 +772,14 @@ func runNSBDownloadSpeed(ctx context.Context, ip string, port int, enableTLS boo
 		DialContext: func(c context.Context, network, addr string) (net.Conn, error) {
 			return dialContextWithTimeout(c, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)), 5*time.Second)
 		},
-		TLSHandshakeTimeout: 10 * time.Second,
-		TLSClientConfig:     tlsConfigWithRootCAs(parsedURL.Hostname()),
-		DisableCompression:  true,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		TLSClientConfig:       tlsConfigWithRootCAs(parsedURL.Hostname()),
+		DisableCompression:    true,
 	}
+	defer transport.CloseIdleConnections()
 	client := http.Client{
 		Transport: wrapDebugTransport("nsb-speed", transport),
-		Timeout:   speedWindow + 5*time.Second,
 	}
 
 	speedCtx, cancel := context.WithCancel(ctx)
@@ -881,6 +882,59 @@ done:
 	return float64(written) / duration.Seconds() / 1024, ""
 }
 
+const (
+	defaultScanThreads    = 16
+	maxScanThreads        = 512
+	maxNSBCIDRSampleLimit = 512
+)
+
+func clampScanThreads(n int) int {
+	if n <= 0 {
+		return defaultScanThreads
+	}
+	if n > maxScanThreads {
+		return maxScanThreads
+	}
+	return n
+}
+
+func calcNSBCIDRSampleLimit(resultLimit int) int {
+	if resultLimit <= 0 {
+		return maxNSBCIDRSampleLimit
+	}
+	limit := resultLimit * 3
+	if limit > maxNSBCIDRSampleLimit {
+		limit = maxNSBCIDRSampleLimit
+	}
+	return limit
+}
+
+func runNSBTargetDownloadSpeed(ctx context.Context, target string, port int, enableTLS bool, rawSpeedURL string) (float64, string) {
+	effectiveURL := rawSpeedURL
+	isDomain := isDomainNSBOriginalInput(target)
+	if isDomain && isAutoSpeedURL(rawSpeedURL) {
+		if strings.Contains(strings.ToLower(resolveSpeedTestURL(rawSpeedURL)), "cf.090227.xyz") {
+			effectiveURL = cloudflareSpeedURL
+		}
+	}
+	speed, errText := runNSBDownloadSpeed(ctx, target, port, enableTLS, effectiveURL)
+	if isDomain && strings.Contains(errText, "403") && strings.Contains(strings.ToLower(effectiveURL), "cf.090227.xyz") {
+		return runNSBDownloadSpeed(ctx, target, port, enableTLS, cloudflareSpeedURL)
+	}
+	return speed, errText
+}
+
+func resolveNSBRowTLS(visitScheme string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(visitScheme)) {
+	case "https":
+		return true
+	case "http":
+		return false
+	default:
+		return fallback
+	}
+}
+
 func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent, outFile string, maxThreads, fallbackPort, speedTest int, speedURL string, enableTLS bool, delay int, resultLimit int, targetDC string, speedMin float64, speedLimit int, compact bool, scanMode string, reallinkHost string) {
 	session.sendWSMessage("log", fmt.Sprintf("开始非标优选：%s", fileName))
 
@@ -892,17 +946,9 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		session.sendWSMessage("error", "延迟结果上限必须是非 0 正整数")
 		return
 	}
+	maxThreads = clampScanThreads(maxThreads)
 
-	cidrSampleLimit := resultLimit * 3
-	if cidrSampleLimit < 1024 {
-		cidrSampleLimit = 1024
-	}
-	if cidrSampleLimit > 16384 {
-		cidrSampleLimit = 16384
-	}
-	if resultLimit > cidrSampleLimit {
-		cidrSampleLimit = resultLimit
-	}
+	cidrSampleLimit := calcNSBCIDRSampleLimit(resultLimit)
 
 	targets, cidrCount, cidrSampled := parseNSBInputsWithCIDRLimit(fileContent, fallbackPort, cidrSampleLimit)
 	if len(targets) == 0 {
@@ -1111,7 +1157,7 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 			}
 		}, func(workCtx context.Context, idx int) (float64, string) {
 			res := &nsbResults[idx]
-			return runNSBDownloadSpeed(workCtx, res.ipAddr, res.port, enableTLS, speedURL)
+			return runNSBTargetDownloadSpeed(workCtx, res.ipAddr, res.port, enableTLS, speedURL)
 		})
 		if speedCanceled {
 			wasCanceled = true
@@ -1407,7 +1453,7 @@ func runNSBSpeedBatch(ctx context.Context, session *appSession, rows []nsbScanMe
 		session.sendWSMessage("nsb_scan_result", res.toNSBLiveMessage(res.speedText, compact))
 	}, func(workCtx context.Context, idx int) (float64, string) {
 		res := &results[idx]
-		return runNSBDownloadSpeed(workCtx, res.ipAddr, res.port, enableTLS, speedURL)
+		return runNSBTargetDownloadSpeed(workCtx, res.ipAddr, res.port, resolveNSBRowTLS(res.visitScheme, enableTLS), speedURL)
 	})
 
 	if rateLimited {
