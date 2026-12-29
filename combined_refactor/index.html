@@ -1909,13 +1909,13 @@
                     <input id="nsbOutFile" type="text" value="ip.csv" placeholder="ip.csv">
                 </div>
                 <div class="option-item full-width">
-                    <span class="label">📡 扫描方式</span>
+                    <span class="label" title="仅对 IP/CIDR 条目生效；域名条目固定按 HTTP 探测 /cdn-cgi/trace，不受此选项影响">📡 扫描方式</span>
                     <div class="field-with-action">
                         <select id="nsbScanMode" class="speed-url-select" onchange="updateScanModeHint()">
                             <option value="tcping" selected>TCPing（默认）</option>
                             <option value="httping">HTTPing</option>
                         </select>
-                        <input id="nsbScanModeHint" type="text" value="仅测量 TCP 握手延迟" readonly style="flex:1;min-width:0;">
+                        <input id="nsbScanModeHint" type="text" value="仅对 IP/CIDR 生效；域名固定按 HTTP 探测 /cdn-cgi/trace，不受此选项影响" readonly style="flex:1;min-width:0;">
                     </div>
                 </div>
                 <div class="option-item full-width">
@@ -3438,6 +3438,15 @@
             const mode = getScanMode();
             const hint = getScanModeHint();
             if (!hint) return;
+            if (currentMode === 'nsb') {
+                // 非标模式：域名条目固定按 HTTP 探测 /cdn-cgi/trace，TCPing/HTTPing 仅对 IP/CIDR 生效
+                if (mode === 'httping') {
+                    hint.value = '仅对 IP/CIDR 生效：测 HTTP TTFB（含 TLS 握手），比 TCPing 高属正常；域名固定按 HTTP 探测 /cdn-cgi/trace，不受此选项影响';
+                } else {
+                    hint.value = '仅对 IP/CIDR 生效：仅测 TCP 握手延迟；域名固定按 HTTP 探测 /cdn-cgi/trace，不受此选项影响';
+                }
+                return;
+            }
             if (mode === 'httping') {
                 hint.value = '测量 HTTP GET 请求的完整 TTFB（含 TLS 握手），因此HTTPing 延迟比 TCPing 高属正常现象，不同模式数据不可互相比较';
             } else {

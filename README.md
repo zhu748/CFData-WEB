@@ -70,6 +70,7 @@ CLI 模式（进入交互菜单）：
 - **HTTPing**：测量 HTTP TTFB（Time To First Byte），延迟比 TCPing 高属正常现象。延迟阈值和渲染颜色已按倍率自动缩放，倍率仅为延迟等级参考值，非精确换算：
   - 无 TLS（HTTP 端口）：×1.3
   - 有 TLS（HTTPS 端口）：×4.0
+- **非标优选的域名条目**：不区分 TCPing/HTTPing，固定按 HTTP 探测 `/cdn-cgi/trace`（3 次取最小值）；扫描方式选项仅对 IP/CIDR 条目生效，导出 CSV 的「扫描方式」列对域名行统一标记为 HTTPing。
 
 ### 官方优选
 

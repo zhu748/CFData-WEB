@@ -1003,7 +1003,7 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 	}
 
 	if domainCount > 0 {
-		session.sendWSMessage("log", fmt.Sprintf("检测到 %d 条优选域名，跳过预解析，直接并发探测 /cdn-cgi/trace（实时按延迟排序）", domainCount))
+		session.sendWSMessage("log", fmt.Sprintf("检测到 %d 条优选域名，跳过预解析，固定按 HTTP 探测 /cdn-cgi/trace（TCPing/HTTPing 选项仅对 IP 生效，实时按延迟排序）", domainCount))
 	}
 	if duplicateExpanded > 0 {
 		session.sendWSMessage("log", fmt.Sprintf("输入 %d 条记录，去重后共 %d 个目标（已去重 %d 个重复项）", len(targets), len(expandedEntries), duplicateExpanded))
@@ -1709,6 +1709,15 @@ func scanModeLabel(scanMode string) string {
 	return "TCPing"
 }
 
+// nsbResultScanModeLabel 返回该行结果实际使用的测量方式。
+// 域名条目不受扫描方式选项影响，固定按 HTTP 探测 /cdn-cgi/trace（3 次取最小值），因此统一标记为 HTTPing。
+func nsbResultScanModeLabel(res iptestResult, scanMode string) string {
+	if isDomainNSBOriginalInput(res.ipAddr) || isDomainNSBOriginalInput(res.originalInput) {
+		return "HTTPing"
+	}
+	return scanModeLabel(scanMode)
+}
+
 func writeNSBCSV(outFile string, results []iptestResult, speedTest int, compact bool, scanMode string) error {
 	outFile = safeFilename(outFile)
 	file, err := os.Create(outFile)
@@ -1772,7 +1781,7 @@ func nsbCSVRow(res iptestResult, includeSpeed bool, compact bool, scanMode strin
 			strconv.Itoa(res.port),
 			strconv.FormatBool(res.visitScheme == "https"),
 			fmt.Sprintf("%.0f%%", res.lossRate*100),
-			scanModeLabel(scanMode),
+			nsbResultScanModeLabel(res, scanMode),
 			res.latency,
 			speed,
 			res.outboundIP,
@@ -1791,7 +1800,7 @@ func nsbCSVRow(res iptestResult, includeSpeed bool, compact bool, scanMode strin
 		strconv.Itoa(res.port),
 		strconv.FormatBool(res.visitScheme == "https"),
 		fmt.Sprintf("%.0f%%", res.lossRate*100),
-		scanModeLabel(scanMode),
+		nsbResultScanModeLabel(res, scanMode),
 		res.latency,
 		speed,
 		res.outboundIP,
