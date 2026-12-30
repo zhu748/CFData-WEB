@@ -302,6 +302,16 @@ func (s *appSession) applyBackgroundMessageLocked(msgType string, data interface
 		s.backgroundSnapshot.SpeedTotal = asInt(m["limit"])
 		s.backgroundSnapshot.SpeedQualified = asInt(m["qualified"])
 		s.updateProgressSnapshotLocked("测速中", asInt(m["qualified"]), asInt(m["limit"]), "测速中")
+	case "official_realdelay_progress":
+		switch m := data.(type) {
+		case map[string]int:
+			s.updateProgressSnapshotLocked("真连接测试中", m["current"], m["total"], "真连接测试中")
+		case map[string]interface{}:
+			s.updateProgressSnapshotLocked("真连接测试中", asInt(m["current"]), asInt(m["total"]), "真连接测试中")
+		}
+	case "official_realdelay_complete":
+		s.backgroundSnapshot.Phase = "真连接测试完成"
+		s.backgroundSnapshot.Message = "真连接测试完成"
 	case "nsb_progress":
 		m, ok := data.(map[string]interface{})
 		if !ok {

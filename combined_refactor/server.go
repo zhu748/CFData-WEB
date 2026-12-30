@@ -275,7 +275,21 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if scanMode == "" {
 				scanMode = scanModeTCPing
 			}
-			session.startTaskNamed("非标优选", "nsb", map[string]interface{}{"fileName": params.FileName, "sourceURL": params.SourceURL, "outFile": params.OutFile, "maxThreads": params.MaxThreads, "fallbackPort": params.FallbackPort, "speedTest": params.SpeedTest, "speedURL": params.SpeedURL, "enableTLS": params.EnableTLS, "delay": params.Delay, "resultLimit": params.ResultLimit, "dc": params.DC, "speedMin": params.SpeedMin, "speedLimit": params.SpeedLimit, "compact": params.Compact, "scanMode": scanMode, "traceHost": params.TraceHost}, func(ctx context.Context, session *appSession) {
+			var realDelayOpts *vlessRealDelayOptions
+			if strings.TrimSpace(params.vlessRealDelayOptions.URI) != "" {
+				opts := params.vlessRealDelayOptions
+				opts.normalize()
+				if _, err := parseVLessNodeURI(opts.URI); err != nil {
+					session.sendWSMessage("error", "真连接节点解析失败: "+err.Error())
+					return
+				}
+				if _, _, err := validateRealDelayURL(opts.TestURL); err != nil {
+					session.sendWSMessage("error", err.Error())
+					return
+				}
+				realDelayOpts = &opts
+			}
+			session.startTaskNamed("非标优选", "nsb", map[string]interface{}{"fileName": params.FileName, "sourceURL": params.SourceURL, "outFile": params.OutFile, "maxThreads": params.MaxThreads, "fallbackPort": params.FallbackPort, "speedTest": params.SpeedTest, "speedURL": params.SpeedURL, "enableTLS": params.EnableTLS, "delay": params.Delay, "resultLimit": params.ResultLimit, "dc": params.DC, "speedMin": params.SpeedMin, "speedLimit": params.SpeedLimit, "compact": params.Compact, "scanMode": scanMode, "traceHost": params.TraceHost, "realDelayEnabled": realDelayOpts != nil}, func(ctx context.Context, session *appSession) {
 				fileName := params.FileName
 				fileContent := params.FileContent
 				if hasSourceURL {
@@ -297,7 +311,7 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 					fileName = display
 					fileContent = content
 				}
-				runNSBTask(ctx, session, fileName, fileContent, params.OutFile, params.MaxThreads, params.FallbackPort, params.SpeedTest, params.SpeedURL, params.EnableTLS, params.Delay, params.ResultLimit, params.DC, params.SpeedMin, params.SpeedLimit, params.Compact, scanMode, params.RelinkHost, params.TraceHost)
+				runNSBTask(ctx, session, fileName, fileContent, params.OutFile, params.MaxThreads, params.FallbackPort, params.SpeedTest, params.SpeedURL, params.EnableTLS, params.Delay, params.ResultLimit, params.DC, params.SpeedMin, params.SpeedLimit, params.Compact, scanMode, params.RelinkHost, params.TraceHost, realDelayOpts)
 			})
 		},
 		"start_nsb_reallink": func(data json.RawMessage) {
@@ -362,6 +376,61 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 			session.startTaskNamed("非标批量测速", "nsb", map[string]interface{}{"speedTest": params.SpeedTest, "speedURL": params.SpeedURL, "enableTLS": params.EnableTLS, "speedMin": params.SpeedMin, "speedLimit": params.SpeedLimit, "skipTested": params.SkipTested, "compact": params.Compact}, func(ctx context.Context, session *appSession) {
 				runNSBSpeedBatch(ctx, session, params.Results, params.SpeedTest, params.SpeedURL, params.EnableTLS, params.SpeedMin, params.SpeedLimit, params.SkipTested, params.Compact)
+			})
+		},
+		"start_nsb_realdelay": func(data json.RawMessage) {
+			var params startNSBRealDelayRequest
+			if err := json.Unmarshal(data, &params); err != nil {
+				session.sendWSMessage("error", "start_nsb_realdelay 参数解析失败")
+				return
+			}
+			opts := params.vlessRealDelayOptions
+			opts.normalize()
+			if _, err := parseVLessNodeURI(opts.URI); err != nil {
+				session.sendWSMessage("error", "真连接节点解析失败: "+err.Error())
+				return
+			}
+			if _, _, err := validateRealDelayURL(opts.TestURL); err != nil {
+				session.sendWSMessage("error", err.Error())
+				return
+			}
+			if len(params.Results) == 0 {
+				session.sendWSMessage("error", "没有可测试的非标结果")
+				return
+			}
+			if strings.TrimSpace(params.OutFile) == "" {
+				params.OutFile = "ip.csv"
+			}
+			scanMode := params.ScanMode
+			if scanMode == "" {
+				scanMode = scanModeTCPing
+			}
+			session.startTaskNamed("非标真连接测试", "nsb", map[string]interface{}{"outFile": params.OutFile, "realDelayEnabled": true}, func(ctx context.Context, session *appSession) {
+				runNSBRealDelayTask(ctx, session, params.Results, opts, params.Compact, scanMode, params.OutFile)
+			})
+		},
+		"start_official_realdelay": func(data json.RawMessage) {
+			var params startOfficialRealDelayRequest
+			if err := json.Unmarshal(data, &params); err != nil {
+				session.sendWSMessage("error", "start_official_realdelay 参数解析失败")
+				return
+			}
+			opts := params.vlessRealDelayOptions
+			opts.normalize()
+			if _, err := parseVLessNodeURI(opts.URI); err != nil {
+				session.sendWSMessage("error", "真连接节点解析失败: "+err.Error())
+				return
+			}
+			if _, _, err := validateRealDelayURL(opts.TestURL); err != nil {
+				session.sendWSMessage("error", err.Error())
+				return
+			}
+			if len(params.Results) == 0 {
+				session.sendWSMessage("error", "没有可测试的官方结果")
+				return
+			}
+			session.startTaskNamed("官方真连接测试", "official", map[string]interface{}{"realDelayEnabled": true}, func(ctx context.Context, session *appSession) {
+				runOfficialRealDelayBatch(ctx, session, params.Results, opts)
 			})
 		},
 		"stop_task": func(data json.RawMessage) {

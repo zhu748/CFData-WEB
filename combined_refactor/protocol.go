@@ -62,6 +62,20 @@ type startNSBTaskRequest struct {
 	ScanMode     string  `json:"scanMode"`
 	RelinkHost   string  `json:"relinkHost"`
 	TraceHost    string  `json:"traceHost"`
+	vlessRealDelayOptions
+}
+
+type startNSBRealDelayRequest struct {
+	Results  []nsbScanMessage `json:"results"`
+	OutFile  string           `json:"outFile"`
+	Compact  bool             `json:"compact"`
+	ScanMode string           `json:"scanMode"`
+	vlessRealDelayOptions
+}
+
+type startOfficialRealDelayRequest struct {
+	Results []TestResult `json:"results"`
+	vlessRealDelayOptions
 }
 
 type startNSBReallinkRequest struct {

@@ -49,16 +49,24 @@ type cliConfig struct {
 	nsbDC           string
 	nsbSpeedMin     float64
 	nsbSpeedLimit   int
-	relink          bool
-	relinkHost      string
-	showProgress    bool
-	noColor         bool
-	compactIPv4     bool
-	outIPType       string
-	outQualified    string
-	startRow        int
-	endRow          int
-	export          cliExportConfig
+	relink            bool
+	relinkHost        string
+	vlessURI          string
+	realDelayURL      string
+	realDelayTimeout  int
+	realDelayThreads  int
+	realDelayAttempts int
+	realDelayLimit    int
+	realDelayFilter   bool
+	realDelayFragment bool
+	showProgress      bool
+	noColor           bool
+	compactIPv4       bool
+	outIPType         string
+	outQualified      string
+	startRow          int
+	endRow            int
+	export            cliExportConfig
 }
 
 type cliExportConfig struct {
@@ -113,9 +121,17 @@ type cliFileConfig struct {
 	NSBTraceHost    string  `json:"nsbtracehost"`
 	NSBFallbackPort int     `json:"nsbfallbackport"`
 	NSBDC           string  `json:"nsbdc"`
-	Relink          bool    `json:"relink"`
-	RelinkHost      string  `json:"relinkhost"`
-	Proxy           string  `json:"proxy"`
+	Relink            bool    `json:"relink"`
+	RelinkHost        string  `json:"relinkhost"`
+	VLessURI          string  `json:"vlessuri"`
+	RealDelayURL      string  `json:"realdelayurl"`
+	RealDelayTimeout  int     `json:"realdelaytimeout"`
+	RealDelayThreads  int     `json:"realdelaythreads"`
+	RealDelayAttempts int     `json:"realdelayattempts"`
+	RealDelayLimit    int     `json:"realdelaylimit"`
+	RealDelayFilter   bool    `json:"realdelayfilter"`
+	RealDelayFragment bool    `json:"realdelayfragment"`
+	Proxy             string  `json:"proxy"`
 	OutIPType       string  `json:"outiptype"`
 	OutQualified    string  `json:"outqualified"`
 	TLS             bool    `json:"nsbtls"`
@@ -164,6 +180,7 @@ var cliResultFields = []cliResultField{
 	{Key: "tls", Label: "TLS"},
 	{Key: "lossRate", Label: "丢包率"},
 	{Key: "latency", Label: "网络延迟"},
+	{Key: "realDelay", Label: "真连接延迟"},
 	{Key: "scanMode", Label: "扫描方式"},
 	{Key: "speed", Label: "下载速度"},
 	{Key: "outboundIP", Label: "出站IP"},
@@ -272,6 +289,16 @@ var (
 		{name: "relinkhost", description: "链路复验探针域名；默认使用内置公共探针，配合 relink 开关使用", defaultValue: "probe.609909.xyz"},
 		{name: "proxy", description: "管理面代理；下载 ASN 库/locations、版本检查上传 GitHub/订阅等走此代理，扫描测速不受影响。支持 socks5://、socks5h://、http://、https://，留空使用系统环境变量代理", defaultValue: ""},
 	}
+	cliRealDelayFlags = []cliFlagInfo{
+		{name: "vlessuri", description: "VLESS 节点链接（支持 ws+ed=2560 / xhttp / mlkem768x25519plus / ECH / fp）；留空跳过真连接测试。建议仅通过命令行传入，避免明文写入配置文件", defaultValue: ""},
+		{name: "realdelayurl", description: "真连接测试目标 URL（建议非 CF 域名）", defaultValue: defaultRealDelayURL},
+		{name: "realdelaytimeout", description: "真连接单次超时（毫秒，范围 1000-20000）", defaultValue: strconv.Itoa(defaultRealDelayTimeout)},
+		{name: "realdelaythreads", description: "真连接测试并发数（范围 1-16）", defaultValue: strconv.Itoa(defaultRealDelayThreads)},
+		{name: "realdelayattempts", description: "每个候选真连接测试次数（范围 1-5）", defaultValue: strconv.Itoa(defaultRealDelayAttempts)},
+		{name: "realdelaylimit", description: "真连接最多测试条数（0=全部）", defaultValue: "50"},
+		{name: "realdelayfilter", description: "自动剔除真连接结果为 -1 的不可用项（保留可用及未测项）", defaultValue: "false"},
+		{name: "realdelayfragment", description: "启用 TLS Hello 分片（freedom fragment，缓解联通大包/ECH 干扰）", defaultValue: "false"},
+	}
 )
 
 var errCLIConfigCreated = errors.New("CLI 配置文件已生成")
@@ -311,6 +338,14 @@ func registerCLIFlags() *cliConfig {
 	flag.StringVar(&cfg.nsbTraceHost, "nsbtracehost", "", "非标探测域名（节点 SNI）；默认 speed.cloudflare.com。填节点域名后：IP 条目按该 SNI/Host 探测，优选域名条目以优选域名作 address、SNI/Host 用节点域名——均与节点真实路径一致，通过的结果才真正能跑该节点")
 	flag.BoolVar(&cfg.relink, "relink", false, "链路复验开关；开启后非标扫描完成时对结果做真实链路验证（TCP+TLS+HTTP 访问探针），不可用的候选将被剔除")
 	flag.StringVar(&cfg.relinkHost, "relinkhost", "probe.609909.xyz", "链路复验探针域名；默认使用内置公共探针，配合 -relink 开关使用")
+	flag.StringVar(&cfg.vlessURI, "vlessuri", "", "VLESS 节点链接（支持 ws+ed=2560/xhttp/mlkem768x25519plus/ECH/fp）；留空跳过真连接测试，建议仅通过命令行传入")
+	flag.StringVar(&cfg.realDelayURL, "realdelayurl", defaultRealDelayURL, "真连接测试目标 URL（建议非 CF 域名）")
+	flag.IntVar(&cfg.realDelayTimeout, "realdelaytimeout", defaultRealDelayTimeout, "真连接单次超时（毫秒，1000-20000）")
+	flag.IntVar(&cfg.realDelayThreads, "realdelaythreads", defaultRealDelayThreads, "真连接并发数（1-16）")
+	flag.IntVar(&cfg.realDelayAttempts, "realdelayattempts", defaultRealDelayAttempts, "每个候选真连接测试次数（1-5）")
+	flag.IntVar(&cfg.realDelayLimit, "realdelaylimit", 50, "真连接最多测试条数（0=全部）")
+	flag.BoolVar(&cfg.realDelayFilter, "realdelayfilter", false, "剔除真连接结果为 -1 的不可用项")
+	flag.BoolVar(&cfg.realDelayFragment, "realdelayfragment", false, "启用 TLS Hello 分片（freedom fragment，缓解联通大包/ECH 干扰）")
 	flag.StringVar(&proxyFlag, "proxy", "", "管理面代理地址，支持 socks5://、socks5h://、http://、https://；下载/版本检查/上传走此代理，扫描测速不受影响；留空走系统环境变量代理")
 	flag.Float64Var(&cfg.nsbSpeedMin, "nsbspeedmin", 0.1, "非标模式测速结果阈值，单位 MB/s")
 	flag.IntVar(&cfg.nsbSpeedLimit, "nsbspeedlimit", 5, "非标模式测速结果上限；0 表示关闭测速")
@@ -521,7 +556,7 @@ func defaultCLIExportConfig() cliExportConfig {
 }
 
 func defaultCLIFileConfig() cliFileConfig {
-	return cliFileConfig{CLI: false, Mode: "official", ScanMode: "tcping", IPType: 4, Threads: 16, NSBThreads: 16, Out: "cfdata-results", SpeedTest: 0, Progress: true, NoColor: false, URL: autoSpeedURLValue, NSBURL: autoSpeedURLValue, DNS: defaultDNSServers, Debug: false, CompactIPv4: false, TestPort: 443, Delay: 500, NSBDelay: 0, DC: "", SpeedLimit: 5, SpeedMin: 0.1, File: "", SourceURL: "", NSBFallbackPort: 0, OutIPType: "all", OutQualified: "all", NSBDC: "", Relink: false, RelinkHost: "probe.609909.xyz", TLS: true, Compact: true, ResultLimit: 512, NSBTraceHost: "", NSBSpeedMin: 0.1, NSBSpeedLimit: 5, Format: "txt", Fields: "compact", Custom: "", V6Bracket: true, Separator: "-", OutStartRow: 1, OutEndRow: 20, GitHub: false, GHBranch: "main", GHPath: "", GHMessage: "update cfdata results", EdgeTunnel: false, ETMode: "overwrite"}
+	return cliFileConfig{CLI: false, Mode: "official", ScanMode: "tcping", IPType: 4, Threads: 16, NSBThreads: 16, Out: "cfdata-results", SpeedTest: 0, Progress: true, NoColor: false, URL: autoSpeedURLValue, NSBURL: autoSpeedURLValue, DNS: defaultDNSServers, Debug: false, CompactIPv4: false, TestPort: 443, Delay: 500, NSBDelay: 0, DC: "", SpeedLimit: 5, SpeedMin: 0.1, File: "", SourceURL: "", NSBFallbackPort: 0, OutIPType: "all", OutQualified: "all", NSBDC: "", Relink: false, RelinkHost: "probe.609909.xyz", VLessURI: "", RealDelayURL: defaultRealDelayURL, RealDelayTimeout: defaultRealDelayTimeout, RealDelayThreads: defaultRealDelayThreads, RealDelayAttempts: defaultRealDelayAttempts, RealDelayLimit: 50, RealDelayFilter: false, RealDelayFragment: false, TLS: true, Compact: true, ResultLimit: 512, NSBTraceHost: "", NSBSpeedMin: 0.1, NSBSpeedLimit: 5, Format: "txt", Fields: "compact", Custom: "", V6Bracket: true, Separator: "-", OutStartRow: 1, OutEndRow: 20, GitHub: false, GHBranch: "main", GHPath: "", GHMessage: "update cfdata results", EdgeTunnel: false, ETMode: "overwrite"}
 }
 
 func (c cliFileConfig) Export() cliExportConfig {
@@ -802,6 +837,14 @@ func buildCLIConfigHelp() []cliConfigHelp {
 		{Name: "nsbspeedlimit", Description: "非标模式测速结果上限；0 表示关闭测速", Default: "5"},
 		{Name: "relink", Description: "链路复验开关；开启后非标扫描完成时对结果做真实链路验证（TCP+TLS+HTTP 访问探针域），不可用的候选将被剔除", Default: "false", Options: []string{"true", "false"}},
 		{Name: "relinkhost", Description: "链路复验探针域名；默认使用内置公共探针，配合 relink 开关使用", Default: "probe.609909.xyz"},
+		{Name: "vlessuri", Description: "VLESS 节点链接（支持 ws+ed=2560 / xhttp / mlkem768x25519plus / ECH / fp）；留空跳过真连接测试。不推荐直接写入配置文件，建议仅通过 -vlessuri 命令行参数传入", Default: ""},
+		{Name: "realdelayurl", Description: "真连接测试目标 URL（建议非 CF 域名）", Default: defaultRealDelayURL},
+		{Name: "realdelaytimeout", Description: "真连接单次超时，单位毫秒（范围 1000-20000）", Default: strconv.Itoa(defaultRealDelayTimeout)},
+		{Name: "realdelaythreads", Description: "真连接并发数（范围 1-16）", Default: strconv.Itoa(defaultRealDelayThreads)},
+		{Name: "realdelayattempts", Description: "每个候选真连接测试次数（范围 1-5）", Default: strconv.Itoa(defaultRealDelayAttempts)},
+		{Name: "realdelaylimit", Description: "真连接最多测试条数（0=全部）", Default: "50"},
+		{Name: "realdelayfilter", Description: "自动剔除真连接结果为 -1 的不可用项（保留可用及未测项）", Default: "false", Options: []string{"true", "false"}},
+		{Name: "realdelayfragment", Description: "启用 TLS Hello 分片（freedom fragment，缓解联通大包/ECH 干扰）", Default: "false", Options: []string{"true", "false"}},
 		{Name: "proxy", Description: "管理面代理；下载 ASN 库/locations、版本检查上传 GitHub/订阅等走此代理，扫描测速不受影响。支持 socks5://、socks5h://、http://、https://，留空使用系统环境变量代理", Default: ""},
 		{Name: "outformat", Description: "导出/上传内容格式", Default: "txt", Options: []string{"csv", "txt"}},
 		{Name: "outfields", Description: "导出字段；支持 compact、all、ipport 或逗号分隔字段 key；自定义字段可写在这里排序", Default: "compact", Options: []string{"compact", "all", "ipport", "ipport,dc,loc", "ipport,latency,dc,loc"}},
@@ -924,6 +967,26 @@ func applyCLIFileConfig(cfg *cliConfig, fileCfg cliFileConfig, provided map[stri
 		cfg.relink = fileCfg.Relink
 	}
 	setString("relinkhost", &cfg.relinkHost, fileCfg.RelinkHost)
+	setString("vlessuri", &cfg.vlessURI, fileCfg.VLessURI)
+	setString("realdelayurl", &cfg.realDelayURL, fileCfg.RealDelayURL)
+	if !provided["realdelaytimeout"] && fileCfg.RealDelayTimeout > 0 {
+		cfg.realDelayTimeout = fileCfg.RealDelayTimeout
+	}
+	if !provided["realdelaythreads"] && fileCfg.RealDelayThreads > 0 {
+		cfg.realDelayThreads = fileCfg.RealDelayThreads
+	}
+	if !provided["realdelayattempts"] && fileCfg.RealDelayAttempts > 0 {
+		cfg.realDelayAttempts = fileCfg.RealDelayAttempts
+	}
+	if !provided["realdelaylimit"] {
+		cfg.realDelayLimit = fileCfg.RealDelayLimit
+	}
+	if !provided["realdelayfilter"] {
+		cfg.realDelayFilter = fileCfg.RealDelayFilter
+	}
+	if !provided["realdelayfragment"] {
+		cfg.realDelayFragment = fileCfg.RealDelayFragment
+	}
 
 	proxyValue := strings.TrimSpace(fileCfg.Proxy)
 	if provided["proxy"] {
@@ -1152,6 +1215,30 @@ func handleCLIMessage(cfg *cliConfig, session *appSession, msgType string, data 
 	}
 }
 
+func (c *cliConfig) realDelayOptions() (*vlessRealDelayOptions, error) {
+	if c == nil || strings.TrimSpace(c.vlessURI) == "" {
+		return nil, nil
+	}
+	opts := &vlessRealDelayOptions{
+		URI:       c.vlessURI,
+		TestURL:   c.realDelayURL,
+		TimeoutMs: c.realDelayTimeout,
+		Threads:   c.realDelayThreads,
+		Attempts:  c.realDelayAttempts,
+		Limit:     c.realDelayLimit,
+		Filter:    c.realDelayFilter,
+		Fragment:  c.realDelayFragment,
+	}
+	opts.normalize()
+	if _, err := parseVLessNodeURI(opts.URI); err != nil {
+		return nil, fmt.Errorf("-vlessuri 无效: %w", err)
+	}
+	if _, _, err := validateRealDelayURL(opts.TestURL); err != nil {
+		return nil, fmt.Errorf("-realdelayurl 无效: %w", err)
+	}
+	return opts, nil
+}
+
 func runOfficialCLI(cfg *cliConfig) error {
 	if cfg.ipType != 4 && cfg.ipType != 6 {
 		return errors.New("官方模式 -offiptype 仅支持 4 或 6")
@@ -1170,6 +1257,10 @@ func runOfficialCLI(cfg *cliConfig) error {
 	}
 	if cfg.speedMin <= 0 {
 		cfg.speedMin = 0.1
+	}
+	realDelayOpts, err := cfg.realDelayOptions()
+	if err != nil {
+		return err
 	}
 
 	scanMode := cfg.scanMode
@@ -1213,12 +1304,24 @@ func runOfficialCLI(cfg *cliConfig) error {
 	session.testMutex.Lock()
 	results := append([]TestResult(nil), session.testResults...)
 	session.testMutex.Unlock()
+	if realDelayOpts != nil && len(results) > 0 {
+		sortOfficialTestResults(results)
+		if err := session.runTaskSync(func(ctx context.Context, session *appSession) {
+			results, _ = runOfficialRealDelayBatch(ctx, session, results, *realDelayOpts)
+		}); err != nil {
+			return cliTaskError(err)
+		}
+	}
 	if cfg.speedLimit <= 0 {
 		fmt.Printf("%s[official]%s 官方测速已关闭（-offspeedlimit 0）\n", ansiYellow, ansiReset)
 	} else if len(results) == 0 {
 		fmt.Printf("%s[official]%s 没有可用的详细测试结果，跳过测速\n", ansiYellow, ansiReset)
 	} else {
-		sortOfficialTestResults(results)
+		if realDelayOpts != nil {
+			sortOfficialByRealDelay(results)
+		} else {
+			sortOfficialTestResults(results)
+		}
 		setCLIProgress(session, "speed", 0, cfg.speedLimit)
 		fmt.Printf("%s[official]%s 开始测速：目标上限=%d，测速阈值=%.2fMB/s\n", ansiGreen, ansiReset, cfg.speedLimit, cfg.speedMin)
 		results = runOfficialSpeedTests(context.Background(), session, results, cfg.port, cfg.speedLimit, cfg.speedMin)
@@ -1254,9 +1357,12 @@ func runNSBCLI(cfg *cliConfig) error {
 	if strings.TrimSpace(cfg.outFile) == "" {
 		cfg.outFile = "cfdata-results"
 	}
+	realDelayOpts, err := cfg.realDelayOptions()
+	if err != nil {
+		return err
+	}
 	inputName := cfg.file
 	content := ""
-	var err error
 	if strings.TrimSpace(cfg.file) != "" {
 		content, err = getFileContent(cfg.file)
 		if err != nil {
@@ -1292,7 +1398,7 @@ func runNSBCLI(cfg *cliConfig) error {
 				return ""
 			}
 			return cfg.relinkHost
-		}(), cfg.nsbTraceHost)
+		}(), cfg.nsbTraceHost, realDelayOpts)
 	}); err != nil {
 		return cliTaskError(err)
 	}
@@ -1466,6 +1572,7 @@ func printCLIUsage() {
 	printCLIUsageGroup("通用参数", cliCommonFlags)
 	printCLIUsageGroup("官方模式参数", cliOfficialFlags)
 	printCLIUsageGroup("非标模式参数", cliNSBFlags)
+	printCLIUsageGroup("真连接延迟参数（官方/非标通用）", cliRealDelayFlags)
 }
 
 func printCLIUsageGroup(title string, rows []cliFlagInfo) {
@@ -2000,7 +2107,7 @@ func officialResultRows(scanResults []ScanResult, testResults []TestResult, scan
 		if port == 0 {
 			port = res.Port
 		}
-		rows = append(rows, cliResultRow{"ip": res.IP, "port": strconv.Itoa(port), "ipport": fmt.Sprintf("%s:%d", res.IP, port), "dc": scan.DataCenter, "dcCountry": scan.DCCountry, "region": scan.Region, "city": scan.City, "latency": fmt.Sprintf("%dms", res.AvgLatency/time.Millisecond), "speed": res.Speed, "scanMode": modeLabel})
+		rows = append(rows, cliResultRow{"ip": res.IP, "port": strconv.Itoa(port), "ipport": fmt.Sprintf("%s:%d", res.IP, port), "dc": scan.DataCenter, "dcCountry": scan.DCCountry, "region": scan.Region, "city": scan.City, "latency": fmt.Sprintf("%dms", res.AvgLatency/time.Millisecond), "realDelay": res.RealDelay, "speed": res.Speed, "scanMode": modeLabel})
 		if rows[len(rows)-1]["dc"] == "" {
 			rows[len(rows)-1]["dc"] = res.DataCenter
 			rows[len(rows)-1]["dcCountry"] = res.DCCountry
@@ -2012,8 +2119,43 @@ func officialResultRows(scanResults []ScanResult, testResults []TestResult, scan
 	return rows
 }
 
+func parseCLIRealDelayForSort(value string) (bucket int, ms float64) {
+	v := strings.TrimSpace(value)
+	if v == "" || v == "-" || v == "未测" {
+		return 1, math.MaxFloat64
+	}
+	if strings.HasPrefix(v, "-1") {
+		return 2, math.MaxFloat64
+	}
+	if idx := strings.Index(v, "ms"); idx > 0 {
+		v = v[:idx]
+	}
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil || parsed <= 0 {
+		return 2, math.MaxFloat64
+	}
+	return 0, parsed
+}
+
 func sortOfficialRows(rows []cliResultRow) {
+	hasRealDelay := false
+	for _, r := range rows {
+		if strings.TrimSpace(r["realDelay"]) != "" {
+			hasRealDelay = true
+			break
+		}
+	}
 	sort.SliceStable(rows, func(i, j int) bool {
+		if hasRealDelay {
+			bi, mi := parseCLIRealDelayForSort(rows[i]["realDelay"])
+			bj, mj := parseCLIRealDelayForSort(rows[j]["realDelay"])
+			if bi != bj {
+				return bi < bj
+			}
+			if bi == 0 && mi != mj {
+				return mi < mj
+			}
+		}
 		speedI, okI := parseSpeedMBForSort(rows[i]["speed"])
 		speedJ, okJ := parseSpeedMBForSort(rows[j]["speed"])
 		if okI != okJ {

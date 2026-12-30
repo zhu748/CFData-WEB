@@ -1959,6 +1959,52 @@
                     </div>
                 </div>
                 <div class="option-item full-width">
+                    <span class="label" title="扫描完 TCP 后自动用内置 Xray-core 跑真连接延迟测试（支持 vless+ws+ed=2560、xhttp、mlkem768x25519plus、动态 DoH ECH、fp 指纹）。留空则跳过；链接仅存当前页面内存，不写入配置">⚡ 真连接测试</span>
+                    <div class="field-with-action">
+                        <input id="nsbVlessUri" type="text" value="" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;font-family:monospace;font-size:12px;"
+                            placeholder="可选：粘贴 vless:// 链接（支持 ws/xhttp/ECH/PQ 加密，仅存内存不落盘）" oninput="syncNSBVlessUriControls()">
+                        <button class="mini-action-btn" title="清空节点链接" onclick="clearNSBVlessUri()">✕</button>
+                    </div>
+                </div>
+                <div id="nsbRealDelayOptions" class="hidden option-item full-width" style="background:rgba(59,130,246,0.04);padding:8px 10px;border-radius:8px;border:1px dashed var(--border-color);">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;width:100%;">
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                            <span style="font-size:11px;color:var(--text-secondary);">并发 (1-16)</span>
+                            <input id="nsbRealDelayThreads" type="number" min="1" max="16" value="3">
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                            <span style="font-size:11px;color:var(--text-secondary);">超时 (ms)</span>
+                            <input id="nsbRealDelayTimeout" type="number" min="1000" max="20000" value="5000">
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                            <span style="font-size:11px;color:var(--text-secondary);">每项次数</span>
+                            <input id="nsbRealDelayAttempts" type="number" min="1" max="5" value="1">
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                            <span style="font-size:11px;color:var(--text-secondary);">上限 (0=全部)</span>
+                            <input id="nsbRealDelayLimit" type="number" min="0" value="50">
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                            <span style="font-size:11px;color:var(--text-secondary);">-1 处理</span>
+                            <select id="nsbRealDelayFilter">
+                                <option value="keep" selected>保留排最后</option>
+                                <option value="drop">剔除 -1</option>
+                            </select>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;">
+                            <span style="font-size:11px;color:var(--text-secondary);" title="对 TLS ClientHello 分片（freedom fragment），缓解联通大包/ECH 干扰">TLS 分片</span>
+                            <select id="nsbRealDelayFragment">
+                                <option value="off" selected>关闭</option>
+                                <option value="on">开启</option>
+                            </select>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:4px;grid-column:span 2;">
+                            <span style="font-size:11px;color:var(--text-secondary);">测试目标 URL</span>
+                            <input id="nsbRealDelayUrl" type="text" value="https://www.gstatic.com/generate_204" autocomplete="off">
+                        </div>
+                    </div>
+                </div>
+                <div class="option-item full-width">
                     <span class="label">⬆ 自动上传</span>
                     <select id="nsbAutoUploadAccount"></select>
                 </div>
@@ -2034,6 +2080,7 @@
                     <span>扫描结果 <span class="badge" id="scanCount">0</span></span>
                     <span class="table-actions">
                         <span class="nsb-scan-actions" id="nsbScanActions">
+                            <button class="action-btn export-btn" id="btnNSBRealDelay" onclick="openRealDelayModal('nsb')" disabled>⚡ 真连接测试</button>
                             <button class="action-btn export-btn" id="btnNSBBatchSpeed" onclick="startNSBBatchSpeed(false)" disabled>🚀 一键测速</button>
                             <button class="action-btn export-btn" id="btnNSBContinueSpeed" onclick="startNSBBatchSpeed(true)" disabled>⏭️ 继续测速</button>
                             <button class="action-btn export-btn" id="btnNSBSort" onclick="openSortModal('nsb')">🔎 筛选排序</button>
@@ -2067,6 +2114,7 @@
                     <span>详细测试结果 <span class="badge" id="testCount">0</span></span>
                     <span class="table-actions">
                         <span class="official-test-actions">
+                            <button class="action-btn export-btn" id="btnOfficialRealDelay" onclick="openRealDelayModal('official')" disabled>⚡ 真连接测试</button>
                             <button class="action-btn export-btn" id="btnBatchSpeed" onclick="startOfficialBatchSpeed(false)" disabled>🚀 一键测速</button>
                             <button class="action-btn export-btn" id="btnContinueBatchSpeed" onclick="startOfficialBatchSpeed(false, true)" disabled>⏭️ 继续测速</button>
                             <button class="action-btn export-btn" id="btnTestSort" onclick="openSortModal('official')">🔎 筛选排序</button>
@@ -2090,6 +2138,7 @@
                                 <th>最小延迟</th>
                                 <th>最大延迟</th>
                                 <th>平均延迟</th>
+                                <th>真连接延迟</th>
                                 <th>测速</th>
                             </tr>
                         </thead>
@@ -2289,6 +2338,61 @@
         </div>
     </div>
 
+    <div class="modal-mask" id="realDelayModalMask">
+        <div class="result-modal">
+            <div class="modal-head">
+                <h3 id="realDelayModalTitle">真连接测试（VLESS）</h3>
+                <button class="modal-close" onclick="closeRealDelayModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-grid">
+                    <div class="modal-field full">
+                        <label>节点链接（vless://，支持 ws+ed=2560 / xhttp / ECH / mlkem768x25519plus，仅存内存不落盘）</label>
+                        <textarea id="modalVlessUri" rows="3" autocomplete="off" spellcheck="false" placeholder="粘贴 vless://uuid@addr:443?type=ws&security=tls&... 或 type=xhttp&encryption=mlkem768x25519plus... 链接" style="width:100%;resize:vertical;font-family:monospace;font-size:12px;padding:6px 8px;border-radius:8px;border:1px solid var(--border-color);box-sizing:border-box;"></textarea>
+                    </div>
+                    <div class="modal-field full">
+                        <label>测试目标 URL（建议非 CF 域名，默认 gstatic generate_204）</label>
+                        <input id="modalRealDelayUrl" type="text" value="https://www.gstatic.com/generate_204" autocomplete="off">
+                    </div>
+                    <div class="modal-field">
+                        <label>并发数（1-16，联通建议 2-4）</label>
+                        <input id="modalRealDelayThreads" type="number" min="1" max="16" value="3">
+                    </div>
+                    <div class="modal-field">
+                        <label>单次超时（ms）</label>
+                        <input id="modalRealDelayTimeout" type="number" min="1000" max="20000" value="5000">
+                    </div>
+                    <div class="modal-field">
+                        <label>每个候选测试次数（1-5）</label>
+                        <input id="modalRealDelayAttempts" type="number" min="1" max="5" value="1">
+                    </div>
+                    <div class="modal-field">
+                        <label>最多测试条数（0=全部）</label>
+                        <input id="modalRealDelayLimit" type="number" min="0" value="50">
+                    </div>
+                    <div class="modal-field">
+                        <label>不可用结果处理</label>
+                        <select id="modalRealDelayFilter">
+                            <option value="keep" selected>保留 -1 并排在最后</option>
+                            <option value="drop">自动剔除 -1</option>
+                        </select>
+                    </div>
+                    <div class="modal-field">
+                        <label title="对 TLS ClientHello 分片（freedom fragment），可尝试缓解联通大包/ECH 丢包干扰">TLS Hello 分片</label>
+                        <select id="modalRealDelayFragment">
+                            <option value="off" selected>关闭</option>
+                            <option value="on">开启（100-200B / 10-20ms）</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-actions footer">
+                <button class="action-btn" onclick="closeRealDelayModal()">取消</button>
+                <button class="action-btn export-btn" onclick="submitRealDelayModal()">⚡ 开始真连接测试</button>
+            </div>
+        </div>
+    </div>
+
     <div class="modal-mask" id="copyModalMask">
         <div class="result-modal">
             <div class="modal-head">
@@ -2406,6 +2510,19 @@
                         <label>丢包低于（%，100=不限制）</label>
                         <input id="sortFilterLoss" type="number" min="0" max="100" step="0.01" value="100">
                     </div>
+                    <div class="modal-field">
+                        <label>真连接状态筛选</label>
+                        <select id="sortFilterRealDelayStatus">
+                            <option value="all" selected>展示全部</option>
+                            <option value="ok">仅看可用</option>
+                            <option value="untested">仅看未测</option>
+                            <option value="fail">仅看 -1</option>
+                        </select>
+                    </div>
+                    <div class="modal-field">
+                        <label>真连接低于（毫秒，0=不限制）</label>
+                        <input id="sortFilterRealDelayMax" type="number" min="0" step="1" value="0">
+                    </div>
                 </div>
                 <div class="sort-modal-section-title" style="margin-top:14px;">排序</div>
                 <div class="modal-grid">
@@ -2414,6 +2531,7 @@
                         <select id="sortPriority1">
                             <option value="loss" selected>丢包率</option>
                             <option value="latency">延迟</option>
+                            <option value="realDelay">真连接延迟</option>
                             <option value="speed">网速</option>
                         </select>
                     </div>
@@ -2422,6 +2540,7 @@
                         <select id="sortPriority2">
                             <option value="loss">丢包率</option>
                             <option value="latency">延迟</option>
+                            <option value="realDelay">真连接延迟</option>
                             <option value="speed" selected>网速</option>
                         </select>
                     </div>
@@ -2430,12 +2549,13 @@
                         <select id="sortPriority3">
                             <option value="loss">丢包率</option>
                             <option value="latency" selected>延迟</option>
+                            <option value="realDelay">真连接延迟</option>
                             <option value="speed">网速</option>
                         </select>
                     </div>
                     <div class="modal-field full">
                         <label>排序说明</label>
-                        <pre class="result-preview">筛选：延迟/丢包为空或测速失败的行，在启用对应筛选后会被隐藏；0ms 与 100% 表示不限制。排序：丢包率和延迟按从低到高排序；网速按从高到低排序。网速为空或未测速会排在测速失败前面。</pre>
+                        <pre class="result-preview">筛选：延迟/丢包为空或测速失败的行，在启用对应筛选后会被隐藏；0ms 与 100% 表示不限制。真连接状态可选仅看可用/未测/-1，填真连接低于阈值后仅保留可用且低于阈值的行。排序：丢包率、延迟按从低到高；真连接按 可用(低→高) &gt; 未测 &gt; 失败(-1)；网速按从高到低，未测速排在测速失败前面。</pre>
                     </div>
                 </div>
             </div>
@@ -2487,6 +2607,8 @@
         let nsbTableQualifiedFilter = 'all';
         let nsbTableLatencyFilter = 0;
         let nsbTableLossFilter = 100;
+        let nsbTableRealDelayStatusFilter = 'all';
+        let nsbTableRealDelayMaxFilter = 0;
         let nsbSpeedMinValue = 0;
         let nsbSpeedEnabledForResults = false;
         const AUTO_SPEED_URL_VALUE = 'auto';
@@ -2494,12 +2616,18 @@
         let officialTestQualifiedFilter = 'all';
         let officialTestLatencyFilter = 0;
         let officialTestLossFilter = 100;
+        let officialTestRealDelayStatusFilter = 'all';
+        let officialTestRealDelayMaxFilter = 0;
         let officialSpeedMinValue = 0.1;
         let officialSpeedEnabledForResults = false;
         let officialAutoSpeedPending = false;
         let officialAutoStage = '';
         let officialBatchSpeedRunning = false;
+        let officialRealDelayRunning = false;
         let nsbBatchSpeedRunning = false;
+        let nsbRealDelayRunning = false;
+        let realDelayModalMode = 'nsb';
+        let nsbRealDelayErrMap = {};
         let nsbContinueSpeedUnlocked = false;
         let officialTestCompletePending = false;
         let officialSpeedEndedByRateLimit = false;
@@ -3888,7 +4016,9 @@
             officialAutoSpeedPending = false;
             officialAutoStage = '';
             officialBatchSpeedRunning = false;
+            officialRealDelayRunning = false;
             nsbBatchSpeedRunning = false;
+            nsbRealDelayRunning = false;
             nsbReallinkRunning = false;
             officialTestCompletePending = false;
             officialSpeedEndedByRateLimit = false;
@@ -3961,9 +4091,15 @@
         function updateNSBSpeedButtons() {
             const btn = document.getElementById('btnNSBBatchSpeed');
             const continueBtn = document.getElementById('btnNSBContinueSpeed');
+            const rdBtn = document.getElementById('btnNSBRealDelay');
             const visible = currentMode === 'nsb';
             const rows = visible ? getNSBSpeedTargetRows() : [];
-            const disabled = !visible || isTaskRunning || nsbBatchSpeedRunning || rows.length === 0;
+            const disabled = !visible || isTaskRunning || nsbBatchSpeedRunning || nsbRealDelayRunning || rows.length === 0;
+            if (rdBtn) {
+                rdBtn.style.display = visible ? 'inline-flex' : 'none';
+                rdBtn.disabled = disabled;
+                rdBtn.textContent = nsbRealDelayRunning ? '真连接测中...' : '⚡ 真连接测试';
+            }
             if (btn) {
                 btn.style.display = visible ? 'inline-flex' : 'none';
                 btn.disabled = disabled;
@@ -4089,6 +4225,160 @@
                     showNoticeCard('连接未就绪，请等待重连后再试');
                 }
             }, '确认链路复验');
+        }
+
+        function syncNSBVlessUriControls() {
+            const input = document.getElementById('nsbVlessUri');
+            const extra = document.getElementById('nsbRealDelayOptions');
+            if (!input || !extra) return;
+            extra.classList.toggle('hidden', !input.value.trim());
+            if (!isTaskRunning && currentMode === 'nsb') {
+                if (nsbRows.length && nsbHeaders.length) {
+                    renderScanRowsCSV(nsbHeaders, nsbRows);
+                } else if (nsbLiveRows.length) {
+                    renderScanHeaders('nsb');
+                    renderAllNSBLiveRows();
+                }
+            }
+        }
+
+        function clearNSBVlessUri() {
+            const input = document.getElementById('nsbVlessUri');
+            if (input) input.value = '';
+            syncNSBVlessUriControls();
+        }
+
+        function openRealDelayModal(mode) {
+            if (isTaskRunning || nsbBatchSpeedRunning || nsbRealDelayRunning || nsbReallinkRunning || officialBatchSpeedRunning || officialRealDelayRunning) {
+                showNoticeCard('当前有任务正在运行，请等待完成后再测试');
+                return;
+            }
+            realDelayModalMode = mode === 'official' ? 'official' : 'nsb';
+            const rows = realDelayModalMode === 'official' ? testData : getNSBSpeedTargetRows();
+            if (!rows.length) {
+                showNoticeCard(realDelayModalMode === 'official' ? '请先完成数据中心详细测试' : '当前没有可测试的非标结果');
+                return;
+            }
+            const title = document.getElementById('realDelayModalTitle');
+            if (title) title.textContent = realDelayModalMode === 'official' ? `官方真连接测试（${rows.length} 条）` : `非标真连接测试（${rows.length} 条）`;
+            const modalURI = document.getElementById('modalVlessUri');
+            const nsbURI = document.getElementById('nsbVlessUri');
+            if (modalURI && nsbURI && nsbURI.value.trim()) {
+                modalURI.value = nsbURI.value.trim();
+            }
+            const modalUrl = document.getElementById('modalRealDelayUrl');
+            const nsbUrl = document.getElementById('nsbRealDelayUrl');
+            if (modalUrl && nsbUrl) modalUrl.value = nsbUrl.value.trim() || 'https://www.gstatic.com/generate_204';
+            const syncPair = (mid, nid, fallback) => {
+                const m = document.getElementById(mid);
+                const n = document.getElementById(nid);
+                if (m && n) m.value = n.value || fallback;
+            };
+            syncPair('modalRealDelayThreads', 'nsbRealDelayThreads', '3');
+            syncPair('modalRealDelayTimeout', 'nsbRealDelayTimeout', '5000');
+            syncPair('modalRealDelayAttempts', 'nsbRealDelayAttempts', '1');
+            syncPair('modalRealDelayLimit', 'nsbRealDelayLimit', '50');
+            syncPair('modalRealDelayFilter', 'nsbRealDelayFilter', 'keep');
+            syncPair('modalRealDelayFragment', 'nsbRealDelayFragment', 'off');
+            document.getElementById('realDelayModalMask')?.classList.add('active');
+        }
+
+        function closeRealDelayModal() {
+            document.getElementById('realDelayModalMask')?.classList.remove('active');
+        }
+
+        function submitRealDelayModal() {
+            const uri = (document.getElementById('modalVlessUri')?.value || '').trim();
+            if (!uri || !/^vless:\/\//i.test(uri)) {
+                showNoticeCard('请粘贴有效的 vless:// 节点链接');
+                return;
+            }
+            const nsbURI = document.getElementById('nsbVlessUri');
+            if (nsbURI) {
+                nsbURI.value = uri;
+                syncNSBVlessUriControls();
+            }
+            const testURL = (document.getElementById('modalRealDelayUrl')?.value || '').trim() || 'https://www.gstatic.com/generate_204';
+            const threads = Math.min(16, Math.max(1, parseInt(document.getElementById('modalRealDelayThreads')?.value, 10) || 3));
+            const timeoutMs = Math.min(20000, Math.max(1000, parseInt(document.getElementById('modalRealDelayTimeout')?.value, 10) || 5000));
+            const attempts = Math.min(5, Math.max(1, parseInt(document.getElementById('modalRealDelayAttempts')?.value, 10) || 1));
+            const limit = Math.max(0, parseInt(document.getElementById('modalRealDelayLimit')?.value, 10) || 0);
+            const filterDrop = (document.getElementById('modalRealDelayFilter')?.value || 'keep') === 'drop';
+            const fragmentOn = (document.getElementById('modalRealDelayFragment')?.value || 'off') === 'on';
+            const setIf = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+            setIf('nsbRealDelayUrl', testURL);
+            setIf('nsbRealDelayThreads', String(threads));
+            setIf('nsbRealDelayTimeout', String(timeoutMs));
+            setIf('nsbRealDelayAttempts', String(attempts));
+            setIf('nsbRealDelayLimit', String(limit));
+            setIf('nsbRealDelayFilter', filterDrop ? 'drop' : 'keep');
+            setIf('nsbRealDelayFragment', fragmentOn ? 'on' : 'off');
+
+            closeRealDelayModal();
+            const opts = {
+                vlessURI: uri,
+                realDelayURL: testURL,
+                realDelayTimeout: timeoutMs,
+                realDelayThreads: threads,
+                realDelayAttempts: attempts,
+                realDelayLimit: limit,
+                realDelayFilter: filterDrop,
+                realDelayFragment: fragmentOn,
+            };
+
+            if (realDelayModalMode === 'official') {
+                officialTestRealDelayStatusFilter = 'all';
+                officialTestRealDelayMaxFilter = 0;
+                officialRealDelayRunning = true;
+                isTaskRunning = true;
+                isStoppingTask = false;
+                runningTaskLabel = '官方真连接测试';
+                runningTaskMode = 'official';
+                runningTaskTab = 'test';
+                setStartLoading(getRunningButtonText(), 'linear-gradient(135deg, var(--error-color), #dc2626)', '0 4px 12px rgba(239, 68, 68, 0.3), inset 0 1px 1px rgba(255,255,255,0.2)');
+                resetProgress();
+                progressBox.style.display = 'block';
+                updateBatchSpeedButton();
+                if (!wsSend({ type: 'start_official_realdelay', data: Object.assign({ results: testData }, opts) })) {
+                    officialRealDelayRunning = false;
+                    finishRunningTask('✨ 开始扫描与测试');
+                    updateBatchSpeedButton();
+                    showNoticeCard('连接未就绪，请等待重连后再试');
+                }
+                return;
+            }
+
+            const rows = getNSBSpeedTargetRows();
+            if (!rows.length) {
+                showNoticeCard('当前没有可测试的非标结果');
+                return;
+            }
+            const outFile = document.getElementById('nsbOutFile')?.value.trim() || 'ip.csv';
+            nsbRealDelayErrMap = {};
+            nsbTableRealDelayStatusFilter = 'all';
+            nsbTableRealDelayMaxFilter = 0;
+            nsbRealDelayRunning = true;
+            isTaskRunning = true;
+            isStoppingTask = false;
+            runningTaskLabel = '非标真连接测试';
+            runningTaskMode = 'nsb';
+            runningTaskTab = 'scan';
+            if (nsbRows.length && nsbHeaders.length) {
+                renderScanRowsCSV(nsbHeaders, nsbRows);
+            } else {
+                renderScanHeaders('nsb');
+                renderAllNSBLiveRows();
+            }
+            setStartLoading(getRunningButtonText(), 'linear-gradient(135deg, var(--error-color), #dc2626)', '0 4px 12px rgba(239, 68, 68, 0.3), inset 0 1px 1px rgba(255,255,255,0.2)');
+            resetProgress();
+            progressBox.style.display = 'block';
+            updateNSBSpeedButtons();
+            if (!wsSend({ type: 'start_nsb_realdelay', data: Object.assign({ results: rows, outFile, compact: nsbCompactView, scanMode: getScanMode() }, opts) })) {
+                nsbRealDelayRunning = false;
+                finishRunningTask('✨ 开始扫描与测试');
+                updateNSBSpeedButtons();
+                showNoticeCard('连接未就绪，请等待重连后再试');
+            }
         }
 
         function setNSBCompactView(enabled) {
@@ -4229,10 +4519,11 @@
             return `<span class="ip-cell"><span class="copy-ip" onclick="copyToClipboard('${jsIP}', event)">${safeIP}</span>${domainIcon}<a class="ip-detail-link" href="https://ippure.com/?ip=${hrefIP}" target="_blank" rel="noopener noreferrer" title="前往 ippure.com 查看 IP 详情" onclick="event.stopPropagation()">ⓘ</a></span>`;
         }
 
-        function renderNSBRowFromCSV(headers, r, originalInput) {
+        function renderNSBRowFromCSV(headers, r, originalInput, realDelayErr) {
             let ipIndex = headers.indexOf('IP地址');
             let portIndex = headers.indexOf('端口号');
             let latencyIndex = headers.indexOf('网络延迟');
+            let realDelayIndex = headers.indexOf('真连接延迟');
             let lossIndex = headers.indexOf('丢包率');
             let speedIndex = headers.indexOf('下载速度');
             const speedQualified = speedIndex < 0 || isNSBSpeedQualified(r[speedIndex]);
@@ -4249,6 +4540,10 @@
                     const lcFactor = getLatencyColorFactor();
                     const color = getLatencyColor(latencyVal, lcFactor);
                     return `<td style="color:${color}; font-weight:600;">${val}</td>`;
+                } else if (idx === realDelayIndex && realDelayIndex !== -1) {
+                    const color = getRealDelayColor(rawVal);
+                    const tip = realDelayErr ? ` title="${escapeHTML(realDelayErr)}"` : '';
+                    return `<td style="color:${color}; font-weight:600;"${tip}>${val}</td>`;
                 } else if (idx === lossIndex && lossIndex !== -1) {
                     const lossVal = parseFloat(rawVal);
                     const color = Number.isFinite(lossVal) && lossVal > 0 ? '#ef4444' : '#10b981';
@@ -4274,24 +4569,30 @@
             const tbody = document.querySelector('#scanTable tbody');
             tbody.innerHTML = '';
             renderScanHeaders('nsb');
+            const normHeaders = (headers || []).map(normalizeNSBHeader);
             const visibleHeaders = filterNSBHeaders(headers);
-            const originalInputIndex = headers.map(normalizeNSBHeader).indexOf('原始输入');
+            const originalInputIndex = normHeaders.indexOf('原始输入');
+            const ipIndex = normHeaders.indexOf('IP地址');
+            const portIndex = normHeaders.indexOf('端口号');
 
-            const filteredRows = filterNSBRowsByLatencyLoss(filterNSBRowsByQualified(filterNSBRowsByIPType(headers, rows, nsbTableIPTypeFilter), headers, nsbTableQualifiedFilter), headers);
+            const filteredRows = filterNSBRowsByRealDelay(filterNSBRowsByLatencyLoss(filterNSBRowsByQualified(filterNSBRowsByIPType(headers, rows, nsbTableIPTypeFilter), headers, nsbTableQualifiedFilter), headers), headers);
             filteredRows.forEach((r) => {
                 const visibleRow = filterNSBRow(headers, r);
                 const originalInput = originalInputIndex !== -1 ? r[originalInputIndex] : undefined;
-                const tds = renderNSBRowFromCSV(visibleHeaders, visibleRow, originalInput);
+                const ip = ipIndex !== -1 ? String(r[ipIndex] ?? '').trim() : '';
+                const port = portIndex !== -1 ? String(r[portIndex] ?? '').trim() : '';
+                const key = `${ip}:${port}`;
+                const tds = renderNSBRowFromCSV(visibleHeaders, visibleRow, originalInput, nsbRealDelayErrMap[key]);
                 const rowStatus = nsbRowStatusFromCSV(headers, r);
-                tbody.insertAdjacentHTML('beforeend', `<tr class="${rowStatus === 'qualified' ? 'row-qualified' : (rowStatus === 'unqualified' ? 'row-unqualified' : '')}">${tds}</tr>`);
+                tbody.insertAdjacentHTML('beforeend', `<tr data-row-key="${escapeHTML(key)}" class="${rowStatus === 'qualified' ? 'row-qualified' : (rowStatus === 'unqualified' ? 'row-unqualified' : '')}">${tds}</tr>`);
             });
 
             updateBadge('scanCount', filteredRows.length);
             updateNSBSpeedButtons();
         }
 
-        const NSB_LIVE_HEADERS = ['IP地址', '端口号', 'TLS', '丢包率', '扫描方式', '网络延迟', '下载速度', '出站IP', 'IP类型', 'OriginalInput', '数据中心', '源IP位置', '地区', '城市', 'ASN号码', 'ASN组织', '访问协议', 'TLS版本', 'SNI', 'HTTP版本', 'WARP', 'Gateway', 'RBI', '密钥交换', '时间戳'];
-        const NSB_COMPACT_HEADERS = ['IP地址', '端口号', 'TLS', '丢包率', '扫描方式', '网络延迟', '下载速度', '出站IP', 'IP类型', 'OriginalInput', '数据中心', '源IP位置', '地区', '城市', 'ASN号码', 'ASN组织'];
+        const NSB_LIVE_HEADERS = ['IP地址', '端口号', 'TLS', '丢包率', '扫描方式', '网络延迟', '真连接延迟', '下载速度', '出站IP', 'IP类型', 'OriginalInput', '数据中心', '源IP位置', '地区', '城市', 'ASN号码', 'ASN组织', '访问协议', 'TLS版本', 'SNI', 'HTTP版本', 'WARP', 'Gateway', 'RBI', '密钥交换', '时间戳'];
+        const NSB_COMPACT_HEADERS = ['IP地址', '端口号', 'TLS', '丢包率', '扫描方式', '网络延迟', '真连接延迟', '下载速度', '出站IP', 'IP类型', 'OriginalInput', '数据中心', '源IP位置', '地区', '城市', 'ASN号码', 'ASN组织'];
 
         function normalizeNSBHeader(header) {
             if (header === 'IP') return 'IP地址';
@@ -4300,17 +4601,37 @@
             return header;
         }
 
+        function shouldShowNSBRealDelayColumn() {
+            if (nsbRealDelayRunning) return true;
+            const uriEl = document.getElementById('nsbVlessUri');
+            if (uriEl && uriEl.value.trim()) return true;
+            if (nsbLiveRows.some((r) => {
+                const v = String(r && r.realDelay || '').trim();
+                return v !== '' && v !== '-';
+            })) return true;
+            if (nsbRows.length && nsbHeaders.length) {
+                const rdIdx = nsbHeaders.map(normalizeNSBHeader).indexOf('真连接延迟');
+                if (rdIdx >= 0 && nsbRows.some((r) => {
+                    const v = String(r[rdIdx] ?? '').trim();
+                    return v !== '' && v !== '-';
+                })) return true;
+            }
+            return false;
+        }
+
         function filterNSBHeaders(headers) {
             const normalized = (headers || []).map(normalizeNSBHeader);
+            const hideRD = nsbCompactView && !shouldShowNSBRealDelayColumn();
             if (!nsbCompactView) return normalized;
-            return NSB_COMPACT_HEADERS.map(normalizeNSBHeader).filter((h) => normalized.includes(h));
+            return NSB_COMPACT_HEADERS.map(normalizeNSBHeader).filter((h) => normalized.includes(h) && !(hideRD && h === '真连接延迟'));
         }
 
         function filterNSBRow(headers, row) {
             const normalized = (headers || []).map(normalizeNSBHeader);
             if (!nsbCompactView) return row;
+            const hideRD = !shouldShowNSBRealDelayColumn();
             const compactNorm = NSB_COMPACT_HEADERS.map(normalizeNSBHeader);
-            return compactNorm.filter((h) => normalized.includes(h)).map((h) => {
+            return compactNorm.filter((h) => normalized.includes(h) && !(hideRD && h === '真连接延迟')).map((h) => {
                 const idx = normalized.indexOf(h);
                 return idx !== -1 ? row[idx] : '';
             });
@@ -4319,12 +4640,13 @@
         function getVisibleNSBHeaders() {
             if (nsbHeaders.length) return filterNSBHeaders(nsbHeaders);
             const base = nsbCompactView ? NSB_COMPACT_HEADERS : NSB_LIVE_HEADERS;
-            return base.map(normalizeNSBHeader);
+            const hideRD = nsbCompactView && !shouldShowNSBRealDelayColumn();
+            return base.map(normalizeNSBHeader).filter((h) => !(hideRD && h === '真连接延迟'));
         }
 
         function nsbRowToArray(row) {
             return [
-                row.ip || '', row.port || '', row.tls ?? '-', row.lossRate || '0%', getScanModeLabel(), row.latency || '-', row.speed || '-',
+                row.ip || '', row.port || '', row.tls ?? '-', row.lossRate || '0%', getScanModeLabel(), row.latency || '-', row.realDelay || '-', row.speed || '-',
                 row.outboundIP || '-', row.ipType || '-', row.originalInput || '', row.dc || '-', row.loc || '-',
                 row.region || '-', row.city || '-', row.asnNumber || '-', row.asnOrg || '-',
                 row.visitScheme || '-', row.tlsVersion || '-', row.sni || '-', row.httpVersion || '-',
@@ -4337,7 +4659,7 @@
             const tbody = document.querySelector('#scanTable tbody');
             tbody.innerHTML = '';
             nsbLiveRowElements = {};
-            const rows = nsbLiveRows.filter((row) => matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(row, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate)));
+            const rows = nsbLiveRows.filter((row) => matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(row, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate)) && matchesRealDelayFilter(row.realDelay, nsbTableRealDelayStatusFilter, nsbTableRealDelayMaxFilter));
             rows.forEach((row) => {
                 appendNSBLiveRow(row);
             });
@@ -4357,7 +4679,7 @@
         function renderNSBLiveRowHTML(row) {
             const visibleHeaders = getVisibleNSBHeaders();
             const visibleRow = filterNSBRow(NSB_LIVE_HEADERS, nsbRowToArray(row));
-            const tds = renderNSBRowFromCSV(visibleHeaders, visibleRow, row.originalInput);
+            const tds = renderNSBRowFromCSV(visibleHeaders, visibleRow, row.originalInput, row.realDelayErr);
             const rowStatus = getSpeedStatus(row.speed, isNSBSpeedQualified(row.speed));
             const sortVals = nsbLiveSortValues(row);
             return `<tr class="${rowStatus === 'qualified' ? 'row-qualified' : (rowStatus === 'unqualified' ? 'row-unqualified' : '')}" data-sort-loss="${sortVals.loss}" data-sort-latency="${sortVals.lat}">${tds}</tr>`;
@@ -4395,7 +4717,7 @@
         function updateNSBLiveRowElement(row) {
             const key = (row.ip || '') + ':' + (row.port || '');
             const existing = nsbLiveRowElements[key];
-            const visible = matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(row, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate));
+            const visible = matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(row, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate)) && matchesRealDelayFilter(row.realDelay, nsbTableRealDelayStatusFilter, nsbTableRealDelayMaxFilter);
             if (!visible) {
                 if (existing) {
                     existing.remove();
@@ -4414,7 +4736,7 @@
         }
 
         function updateNSBLiveBadgeFromData() {
-            updateBadge('scanCount', nsbLiveRows.filter((item) => matchesIPTypeFilter(item.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(item, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(item.latency), parseFilterNumber(item.lossRate))).length);
+            updateBadge('scanCount', nsbLiveRows.filter((item) => matchesIPTypeFilter(item.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(item, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(item.latency), parseFilterNumber(item.lossRate)) && matchesRealDelayFilter(item.realDelay, nsbTableRealDelayStatusFilter, nsbTableRealDelayMaxFilter)).length);
         }
 
         function addNSBLiveResult(row, render = true) {
@@ -4441,7 +4763,7 @@
                 updateNSBSpeedButtons();
                 return;
             }
-            if (!matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) || !matchesQualifiedFilter(row, nsbTableQualifiedFilter) || !matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate))) {
+            if (!matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) || !matchesQualifiedFilter(row, nsbTableQualifiedFilter) || !matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate)) || !matchesRealDelayFilter(row.realDelay, nsbTableRealDelayStatusFilter, nsbTableRealDelayMaxFilter)) {
                 updateBadge('scanCount', document.querySelector('#scanTable tbody').children.length);
                 updateNSBSpeedButtons();
                 return;
@@ -4465,6 +4787,7 @@
                 TLS: row.tls ?? row.TLS ?? '-',
                 丢包率: row.lossRate || row.LossRate || '0%',
                 网络延迟: row.latency || row.Latency || '-',
+                真连接延迟: row.realDelay || row.RealDelay || '-',
                 下载速度: row.speed || row.Speed || '-',
                 出站IP: row.outboundIP || row.OutboundIP || '-',
                 IP类型: row.ipType || row.IPType || '-',
@@ -4486,14 +4809,27 @@
                 时间戳: row.timestamp || row.Timestamp || '-',
             };
             if (nsbRows.length) {
-                const idx = nsbRows.findIndex((r) => String(r[normalizedHeaders.indexOf('IP地址')] ?? '').trim() === ip && String(r[normalizedHeaders.indexOf('端口号')] ?? '').trim() === port);
+                const ipCol = normalizedHeaders.indexOf('IP地址');
+                const portCol = normalizedHeaders.indexOf('端口号');
+                const idx = nsbRows.findIndex((r) => String(r[ipCol] ?? '').trim() === ip && String(r[portCol] ?? '').trim() === port);
                 if (idx >= 0) {
                     const updated = nsbRows[idx].slice();
                     normalizedHeaders.forEach((header, hIdx) => {
                         if (patch[header] !== undefined && hIdx < updated.length) updated[hIdx] = patch[header];
                     });
                     nsbRows[idx] = updated;
-                    renderScanRowsCSV(nsbHeaders, nsbRows);
+                    const tbody = document.querySelector('#scanTable tbody');
+                    const tr = tbody ? Array.from(tbody.children).find((el) => el.dataset && el.dataset.rowKey === key) : null;
+                    if (tr && nsbHeaders.length) {
+                        const visibleHeaders = filterNSBHeaders(nsbHeaders);
+                        const origIdx = normalizedHeaders.indexOf('原始输入');
+                        const origInput = origIdx >= 0 ? updated[origIdx] : undefined;
+                        const rowStatus = nsbRowStatusFromCSV(nsbHeaders, updated);
+                        tr.className = rowStatus === 'qualified' ? 'row-qualified' : (rowStatus === 'unqualified' ? 'row-unqualified' : '');
+                        tr.innerHTML = renderNSBRowFromCSV(visibleHeaders, filterNSBRow(nsbHeaders, updated), origInput, nsbRealDelayErrMap[key]);
+                    } else {
+                        renderScanRowsCSV(nsbHeaders, nsbRows);
+                    }
                 }
                 return;
             }
@@ -4505,6 +4841,9 @@
                 tls: patch.TLS,
                 lossRate: patch['丢包率'],
                 latency: patch['网络延迟'],
+                realDelay: patch['真连接延迟'],
+                realDelayMs: row.realDelayMs ?? row.RealDelayMs ?? nsbLiveRows[liveIdx].realDelayMs,
+                realDelayErr: row.realDelayErr ?? row.RealDelayErr ?? '',
                 speed: patch['下载速度'],
                 outboundIP: patch['出站IP'],
                 ipType: patch['IP类型'],
@@ -4579,6 +4918,46 @@
             return parseFilterNumber(latency);
         }
 
+        function parseRealDelayInfo(value) {
+            const text = String(value ?? '').trim();
+            if (!text || text === '-' || text === '未测') {
+                return { status: 'untested', ms: NaN };
+            }
+            if (text.startsWith('-1')) {
+                return { status: 'fail', ms: -1 };
+            }
+            const m = text.match(/^(\d+(?:\.\d+)?)\s*ms/i) || text.match(/^(\d+(?:\.\d+)?)$/);
+            if (m) {
+                const ms = parseFloat(m[1]);
+                if (Number.isFinite(ms) && ms > 0) {
+                    return { status: 'ok', ms };
+                }
+            }
+            return { status: 'fail', ms: -1 };
+        }
+
+        function matchesRealDelayFilter(value, statusFilter, maxMs) {
+            const status = String(statusFilter || 'all').toLowerCase();
+            const maxVal = Number(maxMs) || 0;
+            if (status === 'all' && maxVal <= 0) return true;
+            const info = parseRealDelayInfo(value);
+            if (status === 'ok' && info.status !== 'ok') return false;
+            if (status === 'untested' && info.status !== 'untested') return false;
+            if (status === 'fail' && info.status !== 'fail') return false;
+            if (maxVal > 0 && !(info.status === 'ok' && info.ms < maxVal)) return false;
+            return true;
+        }
+
+        function filterNSBRowsByRealDelay(rows, headers) {
+            if (nsbTableRealDelayStatusFilter === 'all' && nsbTableRealDelayMaxFilter <= 0) return rows || [];
+            const normalized = (headers || []).map(normalizeNSBHeader);
+            const rdIndex = normalized.indexOf('真连接延迟');
+            return (rows || []).filter((row) => {
+                const val = rdIndex >= 0 ? row[rdIndex] : '';
+                return matchesRealDelayFilter(val, nsbTableRealDelayStatusFilter, nsbTableRealDelayMaxFilter);
+            });
+        }
+
         function matchesLatencyLossFilter(latencyMs, lossPct) {
             latencyMs = Number(latencyMs);
             lossPct = Number(lossPct);
@@ -4592,6 +4971,7 @@
             const lossPct = (item.LossRate ?? 0) * 100;
             if (officialTestLatencyFilter > 0 && !(latencyMs < officialTestLatencyFilter)) return false;
             if (officialTestLossFilter < 100 && !(lossPct < officialTestLossFilter)) return false;
+            if (!matchesRealDelayFilter(item.RealDelay, officialTestRealDelayStatusFilter, officialTestRealDelayMaxFilter)) return false;
             return true;
         }
 
@@ -4691,6 +5071,8 @@
             setOfficialTestQualifiedFilter('all');
             officialTestLatencyFilter = 0;
             officialTestLossFilter = 100;
+            officialTestRealDelayStatusFilter = 'all';
+            officialTestRealDelayMaxFilter = 0;
             currentTestingDC = dc;
             document.querySelector('#testTable tbody').innerHTML = '';
             document.getElementById('currentTestDC').textContent = `测试中: ${dc}`;
@@ -4713,17 +5095,31 @@
             switchTab('test');
         }
 
+        function getRealDelayColor(raw) {
+            const text = String(raw ?? '').trim();
+            if (!text || text === '-') return 'inherit';
+            if (text === '-1') return '#ef4444';
+            const ms = parseFloat(text);
+            if (!Number.isFinite(ms) || ms <= 0) return '#ef4444';
+            if (ms < 500) return '#10b981';
+            if (ms < 1500) return '#f59e0b';
+            return '#ef4444';
+        }
+
         function renderTestRow(res) {
             const port = res.Port || parseInt(document.getElementById('officialTestPort').value) || 443;
             const meta = testResultToObject(res);
             const speedText = res.Speed || '未测速';
             const speedStatus = getSpeedStatus(speedText, isOfficialSpeedQualified(speedText));
             const speedColor = speedText.includes('MB/s') ? (parseFloat(speedText) > SPEED_GREEN ? '#10b981' : '#f59e0b') : (speedText === '未测速' ? 'inherit' : '#ef4444');
+            const realDelayText = res.RealDelay || '-';
+            const realDelayErr = escapeHTML(res.RealDelayErr || '');
+            const realDelayColor = getRealDelayColor(realDelayText);
             const isTesting = currentSpeedTestingIP === res.IP;
-            const speedDisabled = isTesting || isTaskRunning || officialBatchSpeedRunning;
+            const speedDisabled = isTesting || isTaskRunning || officialBatchSpeedRunning || officialRealDelayRunning;
             const buttonText = isTesting ? '测速中' : (res.Speed ? '重新测速' : '测速');
             const lcFactor = getLatencyColorFactor();
-            const row = `<tr class="${speedStatus === 'qualified' ? 'row-qualified' : (speedStatus === 'unqualified' ? 'row-unqualified' : '')}"><td>${renderIPCell(res.IP, res.OriginalInput || res.originalInput)}</td><td><span class="copy-ip" onclick="copyToClipboard('${port}', event)">${port}</span></td><td>${meta.dc || '-'}</td><td>${meta.dcCountry || '-'}</td><td>${meta.region || '-'}</td><td>${meta.city || '-'}</td><td>${getScanModeLabel()}</td><td>${(res.LossRate * 100).toFixed(0)}%</td><td>${(res.MinLatency / 1_000_000).toFixed(0)} ms</td><td>${(res.MaxLatency / 1_000_000).toFixed(0)} ms</td><td style="color:${getLatencyColor(res.AvgLatency / 1_000_000, lcFactor)}; font-weight:600;">${(res.AvgLatency / 1_000_000).toFixed(0)} ms</td><td style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:none;"><span class="speed-result" id="speed-val-${res.IP.replace(/[:.]/g, '_')}" style="color:${speedColor};"><span>${speedText}</span>${renderSpeedStatusTag(speedStatus)}</span><button class="action-btn speed-btn" id="btn-speed-${res.IP.replace(/[:.]/g, '_')}" onclick="runSpeedTest('${res.IP}')" ${speedDisabled ? 'disabled' : ''}>${buttonText}</button></td></tr>`;
+            const row = `<tr class="${speedStatus === 'qualified' ? 'row-qualified' : (speedStatus === 'unqualified' ? 'row-unqualified' : '')}"><td>${renderIPCell(res.IP, res.OriginalInput || res.originalInput)}</td><td><span class="copy-ip" onclick="copyToClipboard('${port}', event)">${port}</span></td><td>${meta.dc || '-'}</td><td>${meta.dcCountry || '-'}</td><td>${meta.region || '-'}</td><td>${meta.city || '-'}</td><td>${getScanModeLabel()}</td><td>${(res.LossRate * 100).toFixed(0)}%</td><td>${(res.MinLatency / 1_000_000).toFixed(0)} ms</td><td>${(res.MaxLatency / 1_000_000).toFixed(0)} ms</td><td style="color:${getLatencyColor(res.AvgLatency / 1_000_000, lcFactor)}; font-weight:600;">${(res.AvgLatency / 1_000_000).toFixed(0)} ms</td><td style="color:${realDelayColor}; font-weight:600;"${realDelayErr ? ` title="${realDelayErr}"` : ''}>${escapeHTML(realDelayText)}</td><td style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:none;"><span class="speed-result" id="speed-val-${res.IP.replace(/[:.]/g, '_')}" style="color:${speedColor};"><span>${speedText}</span>${renderSpeedStatusTag(speedStatus)}</span><button class="action-btn speed-btn" id="btn-speed-${res.IP.replace(/[:.]/g, '_')}" onclick="runSpeedTest('${res.IP}')" ${speedDisabled ? 'disabled' : ''}>${buttonText}</button></td></tr>`;
             document.querySelector('#testTable tbody').insertAdjacentHTML('beforeend', row);
         }
 
@@ -4861,7 +5257,12 @@
         function updateBatchSpeedButton() {
             const btn = document.getElementById('btnBatchSpeed');
             const continueBtn = document.getElementById('btnContinueBatchSpeed');
-            const disabled = officialBatchSpeedRunning || isTaskRunning || !testData.length || currentMode !== 'official';
+            const rdBtn = document.getElementById('btnOfficialRealDelay');
+            const disabled = officialBatchSpeedRunning || officialRealDelayRunning || isTaskRunning || !testData.length || currentMode !== 'official';
+            if (rdBtn) {
+                rdBtn.disabled = disabled;
+                rdBtn.textContent = officialRealDelayRunning ? '真连接测中...' : '⚡ 真连接测试';
+            }
             if (btn) {
                 btn.disabled = disabled;
                 btn.textContent = officialBatchSpeedRunning ? '测速中...' : '🚀 一键测速';
@@ -4896,6 +5297,8 @@
             setOfficialTestQualifiedFilter('all');
             officialTestLatencyFilter = 0;
             officialTestLossFilter = 100;
+            officialTestRealDelayStatusFilter = 'all';
+            officialTestRealDelayMaxFilter = 0;
             renderAllTestResults();
             setStartLoading(getRunningButtonText());
             resetProgress();
@@ -4946,6 +5349,8 @@
             setNSBTableQualifiedFilter('all');
             nsbTableLatencyFilter = 0;
             nsbTableLossFilter = 100;
+            nsbTableRealDelayStatusFilter = 'all';
+            nsbTableRealDelayMaxFilter = 0;
             if (!continued) {
                 rows.forEach((row) => { row.speed = ''; });
                 if (nsbRows.length) {
@@ -5180,6 +5585,8 @@
             nsbTableQualifiedFilter = 'all';
             nsbTableLatencyFilter = 0;
             nsbTableLossFilter = 100;
+            nsbTableRealDelayStatusFilter = 'all';
+            nsbTableRealDelayMaxFilter = 0;
             setNSBTableQualifiedFilter('all');
 
             if (isNaN(speedTestInput) || speedTestInput < 0) {
@@ -5220,6 +5627,7 @@
             nsbLiveRows = [];
             nsbLiveIndex = {};
             nsbLiveRowElements = {};
+            nsbRealDelayErrMap = {};
             updateBadge('scanCount', 0);
             autoUploadKeys = new Set();
 
@@ -5244,6 +5652,14 @@
                     scanMode: getScanMode(),
                     relinkHost: getNSBRelinkHost(),
                     traceHost: (document.getElementById('nsbTraceHost')?.value || '').trim(),
+                    vlessURI: (document.getElementById('nsbVlessUri')?.value || '').trim(),
+                    realDelayURL: (document.getElementById('nsbRealDelayUrl')?.value || '').trim() || 'https://www.gstatic.com/generate_204',
+                    realDelayTimeout: parseInt(document.getElementById('nsbRealDelayTimeout')?.value, 10) || 5000,
+                    realDelayThreads: parseInt(document.getElementById('nsbRealDelayThreads')?.value, 10) || 3,
+                    realDelayAttempts: parseInt(document.getElementById('nsbRealDelayAttempts')?.value, 10) || 1,
+                    realDelayLimit: parseInt(document.getElementById('nsbRealDelayLimit')?.value, 10) || 0,
+                    realDelayFilter: (document.getElementById('nsbRealDelayFilter')?.value || 'keep') === 'drop',
+                    realDelayFragment: (document.getElementById('nsbRealDelayFragment')?.value || 'off') === 'on',
                 }
             })) {
                 finishRunningTask('✨ 开始扫描与测试');
@@ -5267,6 +5683,7 @@
             { key: 'tls', label: 'TLS' },
             { key: 'lossRate', label: '丢包率' },
             { key: 'latency', label: '网络延迟' },
+            { key: 'realDelay', label: '真连接延迟' },
             { key: 'speed', label: '下载速度' },
             { key: 'outboundIP', label: '出站IP' },
             { key: 'ipType', label: 'IP类型' },
@@ -5330,6 +5747,8 @@
             if (ipTypeField) ipTypeField.style.display = sortModalMode === 'nsb' ? '' : 'none';
             const latencyInput = document.getElementById('sortFilterLatency');
             const lossInput = document.getElementById('sortFilterLoss');
+            const rdStatusSelect = document.getElementById('sortFilterRealDelayStatus');
+            const rdMaxInput = document.getElementById('sortFilterRealDelayMax');
             if (sortModalMode === 'nsb') {
                 const ipTypeSelect = document.getElementById('sortFilterIPType');
                 if (ipTypeSelect) ipTypeSelect.value = nsbTableIPTypeFilter;
@@ -5337,11 +5756,15 @@
                 if (qualifiedSelect) qualifiedSelect.value = nsbTableQualifiedFilter;
                 if (latencyInput) latencyInput.value = nsbTableLatencyFilter;
                 if (lossInput) lossInput.value = nsbTableLossFilter;
+                if (rdStatusSelect) rdStatusSelect.value = nsbTableRealDelayStatusFilter;
+                if (rdMaxInput) rdMaxInput.value = nsbTableRealDelayMaxFilter;
             } else {
                 const qualifiedSelect = document.getElementById('sortFilterQualified');
                 if (qualifiedSelect) qualifiedSelect.value = officialTestQualifiedFilter;
                 if (latencyInput) latencyInput.value = officialTestLatencyFilter;
                 if (lossInput) lossInput.value = officialTestLossFilter;
+                if (rdStatusSelect) rdStatusSelect.value = officialTestRealDelayStatusFilter;
+                if (rdMaxInput) rdMaxInput.value = officialTestRealDelayMaxFilter;
             }
         }
 
@@ -5352,18 +5775,26 @@
             if (!Number.isFinite(lossFilter)) lossFilter = 100;
             lossFilter = Math.min(100, Math.max(0, lossFilter));
             if (lossFilter <= 0) lossFilter = 0.01;
+            const rdStatusRaw = String(document.getElementById('sortFilterRealDelayStatus')?.value || 'all').toLowerCase();
+            const rdStatus = ['all', 'ok', 'untested', 'fail'].includes(rdStatusRaw) ? rdStatusRaw : 'all';
+            let rdMax = parseFloat(document.getElementById('sortFilterRealDelayMax')?.value);
+            if (!Number.isFinite(rdMax) || rdMax < 0) rdMax = 0;
             const qualifiedSelect = document.getElementById('sortFilterQualified');
             if (sortModalMode === 'nsb') {
                 nsbTableIPTypeFilter = normalizeIPTypeFilter(document.getElementById('sortFilterIPType')?.value || 'all');
                 nsbTableQualifiedFilter = normalizeQualifiedFilter(qualifiedSelect?.value || 'all');
                 nsbTableLatencyFilter = latencyFilter;
                 nsbTableLossFilter = lossFilter;
+                nsbTableRealDelayStatusFilter = rdStatus;
+                nsbTableRealDelayMaxFilter = rdMax;
             } else {
                 officialTestQualifiedFilter = normalizeQualifiedFilter(qualifiedSelect?.value || 'all');
                 officialTestLatencyFilter = latencyFilter;
                 officialTestLossFilter = lossFilter;
+                officialTestRealDelayStatusFilter = rdStatus;
+                officialTestRealDelayMaxFilter = rdMax;
             }
-            return { latencyFilter, lossFilter };
+            return { latencyFilter, lossFilter, rdStatus, rdMax };
         }
 
         function closeSortModal() {
@@ -5381,6 +5812,14 @@
                 const speedB = parseSortSpeed(b.speed);
                 if (speedA.rank !== speedB.rank) return speedA.rank - speedB.rank;
                 if (speedA.rank === 0 && speedA.value !== speedB.value) return speedB.value - speedA.value;
+                return 0;
+            }
+            if (key === 'realDelay') {
+                const rdA = parseRealDelayInfo(a.realDelay);
+                const rdB = parseRealDelayInfo(b.realDelay);
+                const rank = { ok: 0, untested: 1, fail: 2 };
+                if (rank[rdA.status] !== rank[rdB.status]) return rank[rdA.status] - rank[rdB.status];
+                if (rdA.status === 'ok' && rdA.ms !== rdB.ms) return rdA.ms - rdB.ms;
                 return 0;
             }
             if (key === 'loss') return compareAscending(parseSortNumber(a.lossRate), parseSortNumber(b.lossRate));
@@ -5459,6 +5898,7 @@
             return {
                 lossRate: `${(item.LossRate || 0) * 100}%`,
                 latency: [Math.round((item.MinLatency || 0) / 1_000_000), Math.round((item.MaxLatency || 0) / 1_000_000), Math.round((item.AvgLatency || 0) / 1_000_000)],
+                realDelay: item.RealDelay || '',
                 speed: item.Speed || '未测速',
             };
         }
@@ -5468,8 +5908,9 @@
                 const normalizedHeaders = nsbHeaders.map(normalizeNSBHeader);
                 const lossIndex = normalizedHeaders.indexOf('丢包率');
                 const latencyIndex = normalizedHeaders.indexOf('网络延迟');
+                const realDelayIndex = normalizedHeaders.indexOf('真连接延迟');
                 const speedIndex = normalizedHeaders.indexOf('下载速度');
-                nsbRows = nsbRows.map((item, index) => ({ item, index, row: { lossRate: item[lossIndex], latency: item[latencyIndex], speed: item[speedIndex] } }))
+                nsbRows = nsbRows.map((item, index) => ({ item, index, row: { lossRate: item[lossIndex], latency: item[latencyIndex], realDelay: realDelayIndex >= 0 ? item[realDelayIndex] : '', speed: item[speedIndex] } }))
                     .sort((a, b) => compareSortableRows(a, b, priorities))
                     .map((entry) => entry.item);
                 renderScanRowsCSV(nsbHeaders, nsbRows);
@@ -5516,13 +5957,13 @@
         }
 
         function getCompactResultFieldOrderFor(mode) {
-            if (mode === 'nsb') return ['ip', 'port', 'tls', 'lossRate', 'latency', 'speed', 'outboundIP', 'ipType', 'originalInput', 'dc', 'loc', 'region', 'city', 'asnNumber', 'asnOrg'];
+            if (mode === 'nsb') return ['ip', 'port', 'tls', 'lossRate', 'latency', 'realDelay', 'speed', 'outboundIP', 'ipType', 'originalInput', 'dc', 'loc', 'region', 'city', 'asnNumber', 'asnOrg'];
             return getOfficialResultFieldOrder(mode);
         }
 
         function getOfficialResultFieldOrder(mode = resultModalMode) {
             return mode === 'test'
-                ? ['ip', 'port', 'latency', 'speed', 'dc', 'dcCountry', 'region', 'city']
+                ? ['ip', 'port', 'latency', 'realDelay', 'speed', 'dc', 'dcCountry', 'region', 'city']
                 : ['ip', 'port', 'latency', 'dc', 'dcCountry', 'region', 'city'];
         }
 
@@ -6147,7 +6588,7 @@
 
         function getDisplayedResultRows(mode) {
             if (currentMode === 'nsb') {
-                return getNSBResultObjects().filter((row) => matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(row, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate)));
+                return getNSBResultObjects().filter((row) => matchesIPTypeFilter(row.ipType, nsbTableIPTypeFilter) && matchesQualifiedFilter(row, nsbTableQualifiedFilter) && matchesLatencyLossFilter(latencyMsForFilter(row.latency), parseFilterNumber(row.lossRate)) && matchesRealDelayFilter(row.realDelay, nsbTableRealDelayStatusFilter, nsbTableRealDelayMaxFilter));
             }
             if (mode === 'test') {
                 return getFilteredOfficialTestData().map(testResultToObject);
@@ -6171,6 +6612,7 @@
                 region: scan.Region || r.Region || '',
                 city: scan.City || r.City || '',
                 latency: `${(r.AvgLatency / 1_000_000).toFixed(0)}ms`,
+                realDelay: r.RealDelay || '',
                 speed: r.Speed || '未测速',
                 lossRate: r.LossRate != null ? `${(r.LossRate * 100).toFixed(0)}%` : '',
             };
@@ -6659,6 +7101,7 @@
                     break;
 
                 case 'nsb_progress':
+                    if (isStoppingTask) break;
                     if (currentMode === 'nsb') {
                         const p = msg.data || {};
                         const percent = parseFloat(p.percent || 0);
@@ -6671,11 +7114,54 @@
                         }
                     }
                     break;
+                case 'official_realdelay_progress':
+                    if (isStoppingTask) break;
+                    {
+                        const p = msg.data || {};
+                        updateProgress(p.current || 0, Math.max(p.total || 1, 1), '真连接测试中');
+                    }
+                    break;
+                case 'official_realdelay_result':
+                    {
+                        const row = msg.data || {};
+                        const idx = testData.findIndex((item) => item.IP === row.IP && (item.Port || 0) === (row.Port || 0));
+                        if (idx >= 0) {
+                            testData[idx] = Object.assign({}, testData[idx], row);
+                            renderAllTestResults();
+                        }
+                    }
+                    break;
+                case 'official_realdelay_complete':
+                    officialRealDelayRunning = false;
+                    if (Array.isArray(msg.data)) {
+                        testData = msg.data;
+                        renderAllTestResults();
+                    }
+                    if (isStoppingTask) {
+                        resetStoppedTaskUI('已手动终止');
+                        log('任务已手动终止');
+                        break;
+                    }
+                    finishRunningTask('✨ 开始扫描与测试');
+                    updateBatchSpeedButton();
+                    progressBar.style.background = 'linear-gradient(to right, #10b981, #34d399)';
+                    progressBar.style.animation = 'none';
+                    progressBar.textContent = '真连接测试完成';
+                    break;
                 case 'nsb_scan_result':
-                    if (nsbBatchSpeedRunning) {
-                        updateNSBDisplayedResult(msg.data || {});
-                    } else {
-                        addNSBLiveResult(msg.data || {}, currentMode === 'nsb');
+                    {
+                        const item = msg.data || {};
+                        const key = `${String(item.ip || item.IP || '').trim()}:${String(item.port || item.Port || '').trim()}`;
+                        if (key !== ':') {
+                            const errText = String(item.realDelayErr || item.RealDelayErr || '').trim();
+                            if (errText) nsbRealDelayErrMap[key] = errText;
+                            else if (item.realDelay || item.RealDelay) delete nsbRealDelayErrMap[key];
+                        }
+                        if (nsbBatchSpeedRunning || nsbRealDelayRunning) {
+                            updateNSBDisplayedResult(item);
+                        } else {
+                            addNSBLiveResult(item, currentMode === 'nsb');
+                        }
                     }
                     break;
                 case 'nsb_scan_sorted':
@@ -6719,6 +7205,7 @@
                     const wasStoppingNSB = isStoppingTask;
                     finishRunningTask('✨ 开始扫描与测试');
                     nsbReallinkRunning = false;
+                    nsbRealDelayRunning = false;
                     nsbStopHandledByComplete = wasStoppingNSB;
                     nsbHeaders = msg.data.headers || [];
                     nsbRows = msg.data.rows || [];
@@ -6748,7 +7235,9 @@
                     } else {
                         log(`非标优选完成，已生成: ${msg.data.file}`);
                     }
-                    autoUploadNSBResults();
+                    if (!msg.data.skipAutoUpload) {
+                        autoUploadNSBResults();
+                    }
                     break;
 
                 case 'background_task_enabled':
@@ -6794,8 +7283,14 @@
                 } else if (officialBatchSpeedRunning) {
                     officialBatchSpeedRunning = false;
                     finishRunningTask('✨ 开始扫描与测试');
+                } else if (officialRealDelayRunning) {
+                    officialRealDelayRunning = false;
+                    finishRunningTask('✨ 开始扫描与测试');
                 } else if (nsbBatchSpeedRunning) {
                     nsbBatchSpeedRunning = false;
+                    finishRunningTask('✨ 开始扫描与测试');
+                } else if (nsbRealDelayRunning) {
+                    nsbRealDelayRunning = false;
                     finishRunningTask('✨ 开始扫描与测试');
                 } else if (nsbReallinkRunning) {
                     nsbReallinkRunning = false;
@@ -6817,7 +7312,10 @@
                         officialAutoSpeedPending = false;
                         officialAutoStage = '';
                         officialBatchSpeedRunning = false;
+                        officialRealDelayRunning = false;
                         nsbBatchSpeedRunning = false;
+                        nsbRealDelayRunning = false;
+                        nsbReallinkRunning = false;
                         officialTestCompletePending = false;
                         officialSpeedEndedByRateLimit = false;
                         if (currentSpeedTestingIP) {

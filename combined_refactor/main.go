@@ -217,6 +217,7 @@ func main() {
 		}
 	}
 	speedTestWorkers = cliCfg.speedTest
+	ensureSystemCAEnv()
 	configureHTTPClients()
 	startupSpeedTestURL := speedTestURL
 	if !cliCfg.enabled {

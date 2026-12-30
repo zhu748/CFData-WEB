@@ -704,9 +704,35 @@ func scanNSBEntry(ctx context.Context, item string, fallbackPort int, enableTLS 
 	}, nil
 }
 
+func hasAnyRealDelayTested(results []iptestResult) bool {
+	for i := range results {
+		if results[i].realDelayTested {
+			return true
+		}
+	}
+	return false
+}
+
+func realDelaySortBucket(res iptestResult) int {
+	if res.realDelayMs > 0 {
+		return 0
+	}
+	if !res.realDelayTested {
+		return 1
+	}
+	return 2
+}
+
 func sortNSBResults(results []iptestResult, speedTest int) {
+	respectRealDelay := hasAnyRealDelayTested(results)
 	if speedTest > 0 {
 		sort.Slice(results, func(i, j int) bool {
+			if respectRealDelay {
+				bi, bj := realDelaySortBucket(results[i]), realDelaySortBucket(results[j])
+				if bi != bj {
+					return bi < bj
+				}
+			}
 			if results[i].speedQualified != results[j].speedQualified {
 				return results[i].speedQualified
 			}
@@ -719,12 +745,29 @@ func sortNSBResults(results []iptestResult, speedTest int) {
 			if results[i].speedQualified && results[i].downloadSpeed != results[j].downloadSpeed {
 				return results[i].downloadSpeed > results[j].downloadSpeed
 			}
+			if respectRealDelay && results[i].realDelayMs > 0 && results[j].realDelayMs > 0 && results[i].realDelayMs != results[j].realDelayMs {
+				return results[i].realDelayMs < results[j].realDelayMs
+			}
 			return results[i].tcpDuration < results[j].tcpDuration
 		})
 		return
 	}
 
 	sort.Slice(results, func(i, j int) bool {
+		if respectRealDelay {
+			bi, bj := realDelaySortBucket(results[i]), realDelaySortBucket(results[j])
+			if bi != bj {
+				return bi < bj
+			}
+			if bi == 0 {
+				if results[i].realDelaySuccess != results[j].realDelaySuccess {
+					return results[i].realDelaySuccess > results[j].realDelaySuccess
+				}
+				if results[i].realDelayMs != results[j].realDelayMs {
+					return results[i].realDelayMs < results[j].realDelayMs
+				}
+			}
+		}
 		if results[i].lossRate != results[j].lossRate {
 			return results[i].lossRate < results[j].lossRate
 		}
@@ -1015,7 +1058,7 @@ func resolveNSBRowTLS(visitScheme string, fallback bool) bool {
 	}
 }
 
-func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent, outFile string, maxThreads, fallbackPort, speedTest int, speedURL string, enableTLS bool, delay int, resultLimit int, targetDC string, speedMin float64, speedLimit int, compact bool, scanMode string, reallinkHost string, traceHost string) {
+func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent, outFile string, maxThreads, fallbackPort, speedTest int, speedURL string, enableTLS bool, delay int, resultLimit int, targetDC string, speedMin float64, speedLimit int, compact bool, scanMode string, reallinkHost string, traceHost string, realDelay *vlessRealDelayOptions) {
 	session.sendWSMessage("log", fmt.Sprintf("开始非标优选：%s", fileName))
 
 	if fallbackPort <= 0 {
@@ -1201,6 +1244,23 @@ func runNSBTask(ctx context.Context, session *appSession, fileName, fileContent,
 		nsbResults = kept
 		if len(nsbResults) == 0 {
 			session.sendWSMessage("error", "链路复验后未发现可用 IP")
+			return
+		}
+		sortedScanRows = make([]nsbScanMessage, 0, len(nsbResults))
+		for i := range nsbResults {
+			sortedScanRows = append(sortedScanRows, nsbResults[i].toNSBLiveMessage("", compact))
+		}
+		session.sendWSMessage("nsb_scan_sorted", sortedScanRows)
+	}
+
+	if realDelay != nil && strings.TrimSpace(realDelay.URI) != "" && !wasCanceled && ctx.Err() == nil {
+		var rdCanceled bool
+		nsbResults, rdCanceled = runNSBRealDelayBatch(ctx, session, nsbResults, *realDelay, compact)
+		if rdCanceled {
+			wasCanceled = true
+		}
+		if len(nsbResults) == 0 {
+			session.sendWSMessage("error", "真连接测试后未发现可用 IP")
 			return
 		}
 		sortedScanRows = make([]nsbScanMessage, 0, len(nsbResults))
@@ -1490,6 +1550,58 @@ func runNSBReallinkTask(ctx context.Context, session *appSession, rows []nsbScan
 	session.sendWSMessage("log", fmt.Sprintf("链路复验完成，结果文件: %s", outFile))
 }
 
+func runNSBRealDelayTask(ctx context.Context, session *appSession, rows []nsbScanMessage, opts vlessRealDelayOptions, compact bool, scanMode string, outFile string) {
+	results := make([]iptestResult, 0, len(rows))
+	for _, row := range rows {
+		if res, ok := nsbMessageToResult(row); ok {
+			results = append(results, res)
+		}
+	}
+	if len(results) == 0 {
+		session.sendWSMessage("error", "没有可测试的非标结果")
+		return
+	}
+	results, wasCanceled := runNSBRealDelayBatch(ctx, session, results, opts, compact)
+	if len(results) == 0 {
+		session.sendWSMessage("error", "真连接测试后未发现可用 IP")
+		return
+	}
+	sortedRows := make([]nsbScanMessage, 0, len(results))
+	for i := range results {
+		sortedRows = append(sortedRows, results[i].toNSBLiveMessage(results[i].speedText, compact))
+	}
+	session.sendWSMessage("nsb_scan_sorted", sortedRows)
+
+	completionStatus := "complete"
+	completionMessage := "真连接测试完成"
+	if wasCanceled || ctx.Err() != nil {
+		completionStatus = "partial"
+		completionMessage = "真连接测试已终止，已整理当前结果"
+	}
+	hasSpeed := false
+	for _, res := range results {
+		if strings.TrimSpace(res.speedText) != "" && strings.TrimSpace(res.speedText) != "-" && strings.TrimSpace(res.speedText) != "未测速" {
+			hasSpeed = true
+			break
+		}
+	}
+	speedFlag := 0
+	if hasSpeed {
+		speedFlag = 1
+	}
+	if err := writeNSBCSV(outFile, results, speedFlag, compact, scanMode); err != nil {
+		session.sendWSMessage("error", "导出 CSV 失败: "+err.Error())
+		return
+	}
+	if wasCanceled || ctx.Err() != nil {
+		session.sendWSMessage("nsb_csv_ready", map[string]interface{}{"file": outFile, "status": completionStatus, "message": completionMessage, "rows": len(results), "qualifiedCount": countNSBQualified(results)})
+	}
+	headers := nsbCSVHeaders(compact, scanMode)
+	csvRows := nsbCSVRows(results, hasSpeed, compact, scanMode)
+	session.sendWSMessage("nsb_csv_complete", nsbCSVCompletePayload{Headers: headers, Rows: csvRows, File: outFile, Status: completionStatus, Message: completionMessage, QualifiedCount: countNSBQualified(results), SkipAutoUpload: true})
+	session.sendWSMessage("log", fmt.Sprintf("真连接测试完成，结果文件: %s", outFile))
+}
+
 func runNSBSpeedBatch(ctx context.Context, session *appSession, rows []nsbScanMessage, maxWorkers int, speedURL string, enableTLS bool, speedMin float64, speedLimit int, skipTested bool, compact bool) {
 	if speedLimit <= 0 {
 		session.sendWSMessage("log", "非标批量测速已关闭（测速上限 0）")
@@ -1588,6 +1700,9 @@ func nsbMessageToResult(row nsbScanMessage) (iptestResult, bool) {
 		region:        row.Region,
 		city:          row.City,
 		latency:       row.Latency,
+		realDelay:     row.RealDelay,
+		realDelayMs:   row.RealDelayMs,
+		realDelayErr:  row.RealDelayErr,
 		tcpDuration:   parseLatencyDuration(row.Latency),
 		lossRate:      parsePercent(row.LossRate),
 		outboundIP:    row.OutboundIP,
@@ -1839,9 +1954,9 @@ func nsbCSVRows(results []iptestResult, includeSpeed bool, compact bool, scanMod
 
 func nsbCSVHeaders(compact bool, scanMode string) []string {
 	if compact {
-		return []string{"IP地址", "端口号", "TLS", "丢包率", "扫描方式", "网络延迟", "下载速度", "出站IP", "IP类型", "原始输入", "数据中心", "源IP位置", "地区", "城市", "ASN号码", "ASN组织"}
+		return []string{"IP地址", "端口号", "TLS", "丢包率", "扫描方式", "网络延迟", "真连接延迟", "下载速度", "出站IP", "IP类型", "原始输入", "数据中心", "源IP位置", "地区", "城市", "ASN号码", "ASN组织"}
 	}
-	headers := []string{"IP地址", "端口号", "TLS", "丢包率", "扫描方式", "网络延迟", "下载速度", "出站IP", "IP类型", "原始输入", "数据中心", "源IP位置", "地区", "城市", "ASN号码", "ASN组织"}
+	headers := []string{"IP地址", "端口号", "TLS", "丢包率", "扫描方式", "网络延迟", "真连接延迟", "下载速度", "出站IP", "IP类型", "原始输入", "数据中心", "源IP位置", "地区", "城市", "ASN号码", "ASN组织"}
 	headers = append(headers, "访问协议", "TLS版本", "SNI", "HTTP版本", "WARP", "Gateway", "RBI", "密钥交换", "时间戳")
 	return headers
 }
@@ -1858,6 +1973,7 @@ func nsbCSVRow(res iptestResult, includeSpeed bool, compact bool, scanMode strin
 			}
 		}
 	}
+	realDelay := fallbackDash(res.realDelay)
 	if compact {
 		return []string{
 			res.ipAddr,
@@ -1866,6 +1982,7 @@ func nsbCSVRow(res iptestResult, includeSpeed bool, compact bool, scanMode strin
 			fmt.Sprintf("%.0f%%", res.lossRate*100),
 			nsbResultScanModeLabel(res, scanMode),
 			res.latency,
+			realDelay,
 			speed,
 			res.outboundIP,
 			res.ipType,
@@ -1885,6 +2002,7 @@ func nsbCSVRow(res iptestResult, includeSpeed bool, compact bool, scanMode strin
 		fmt.Sprintf("%.0f%%", res.lossRate*100),
 		nsbResultScanModeLabel(res, scanMode),
 		res.latency,
+		realDelay,
 		speed,
 		res.outboundIP,
 		res.ipType,

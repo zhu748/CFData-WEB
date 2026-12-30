@@ -4,16 +4,44 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"embed"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 )
 
 //go:embed ca-certificates.crt
 var embeddedCAFS embed.FS
 
-var rootCAPoolState = struct {
-	sync.Once
-	pool *x509.CertPool
-}{}
+var (
+	rootCAPoolState = struct {
+		sync.Once
+		pool *x509.CertPool
+	}{}
+	caEnvOnce sync.Once
+)
+
+func ensureSystemCAEnv() {
+	caEnvOnce.Do(func() {
+		if strings.TrimSpace(os.Getenv("SSL_CERT_FILE")) != "" {
+			return
+		}
+		if pool, err := x509.SystemCertPool(); err == nil && pool != nil && len(pool.Subjects()) > 0 {
+			return
+		}
+		data, err := embeddedCAFS.ReadFile("ca-certificates.crt")
+		if err != nil || len(data) == 0 {
+			return
+		}
+		caPath := filepath.Join(os.TempDir(), "cfdata-ca-certificates.crt")
+		if info, err := os.Stat(caPath); err != nil || info.Size() != int64(len(data)) {
+			if err := os.WriteFile(caPath, data, 0600); err != nil {
+				return
+			}
+		}
+		_ = os.Setenv("SSL_CERT_FILE", caPath)
+	})
+}
 
 func rootCAPool() *x509.CertPool {
 	rootCAPoolState.Do(func() {

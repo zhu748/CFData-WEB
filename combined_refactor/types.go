@@ -77,47 +77,56 @@ type ScanResult struct {
 }
 
 type TestResult struct {
-	IP         string
-	Port       int
-	DataCenter string
-	DCCountry  string
-	Region     string
-	City       string
-	MinLatency time.Duration
-	MaxLatency time.Duration
-	AvgLatency time.Duration
-	LossRate   float64
-	Speed      string
+	IP           string
+	Port         int
+	DataCenter   string
+	DCCountry    string
+	Region       string
+	City         string
+	MinLatency   time.Duration
+	MaxLatency   time.Duration
+	AvgLatency   time.Duration
+	LossRate     float64
+	Speed        string
+	RealDelay    string `json:"RealDelay,omitempty"`
+	RealDelayMs  int    `json:"RealDelayMs,omitempty"`
+	RealDelayErr string `json:"RealDelayErr,omitempty"`
 }
 
 type iptestResult struct {
-	ipAddr         string
-	originalInput  string
-	port           int
-	dataCenter     string
-	locCode        string
-	region         string
-	city           string
-	latency        string
-	lossRate       float64
-	tcpDuration    time.Duration
-	outboundIP     string
-	ipType         string
-	asnNumber      string
-	asnOrg         string
-	visitScheme    string
-	tlsVersion     string
-	sni            string
-	httpVersion    string
-	warp           string
-	gateway        string
-	rbi            string
-	kex            string
-	timestamp      string
-	downloadSpeed  float64
-	speedText      string
-	speedTested    bool
-	speedQualified bool
+	ipAddr            string
+	originalInput     string
+	port              int
+	dataCenter        string
+	locCode           string
+	region            string
+	city              string
+	latency           string
+	lossRate          float64
+	tcpDuration       time.Duration
+	outboundIP        string
+	ipType            string
+	asnNumber         string
+	asnOrg            string
+	visitScheme       string
+	tlsVersion        string
+	sni               string
+	httpVersion       string
+	warp              string
+	gateway           string
+	rbi               string
+	kex               string
+	timestamp         string
+	downloadSpeed     float64
+	speedText         string
+	speedTested       bool
+	speedQualified    bool
+	realDelay         string
+	realDelayMs       int
+	realDelayErr      string
+	realDelayTested   bool
+	realDelaySuccess  int
+	realDelayAttempts int
 }
 
 type nsbScanMessage struct {
@@ -130,6 +139,9 @@ type nsbScanMessage struct {
 	Region         string `json:"region,omitempty"`
 	City           string `json:"city,omitempty"`
 	Latency        string `json:"latency,omitempty"`
+	RealDelay      string `json:"realDelay,omitempty"`
+	RealDelayMs    int    `json:"realDelayMs,omitempty"`
+	RealDelayErr   string `json:"realDelayErr,omitempty"`
 	LossRate       string `json:"lossRate,omitempty"`
 	Speed          string `json:"speed,omitempty"`
 	SpeedQualified bool   `json:"speedQualified,omitempty"`
@@ -155,6 +167,7 @@ type nsbCSVCompletePayload struct {
 	Status         string     `json:"status"`
 	Message        string     `json:"message"`
 	QualifiedCount int        `json:"qualifiedCount"`
+	SkipAutoUpload bool       `json:"skipAutoUpload,omitempty"`
 }
 
 func (r *iptestResult) toNSBMessage(speedStr string) nsbScanMessage {
@@ -168,6 +181,9 @@ func (r *iptestResult) toNSBMessage(speedStr string) nsbScanMessage {
 		Region:         r.region,
 		City:           r.city,
 		Latency:        r.latency,
+		RealDelay:      r.realDelay,
+		RealDelayMs:    r.realDelayMs,
+		RealDelayErr:   r.realDelayErr,
 		LossRate:       fmt.Sprintf("%.0f%%", r.lossRate*100),
 		Speed:          speedStr,
 		SpeedQualified: r.speedQualified,
@@ -205,6 +221,9 @@ func (r *iptestResult) toCompactNSBMessage(speedStr string) nsbScanMessage {
 		Region:         r.region,
 		City:           r.city,
 		Latency:        r.latency,
+		RealDelay:      r.realDelay,
+		RealDelayMs:    r.realDelayMs,
+		RealDelayErr:   r.realDelayErr,
 		LossRate:       fmt.Sprintf("%.0f%%", r.lossRate*100),
 		Speed:          speedStr,
 		SpeedQualified: r.speedQualified,
